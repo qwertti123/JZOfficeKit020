@@ -13,25 +13,15 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
-import java.io.RandomAccessFile;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 final class OfficePackage implements Closeable {
-    /** 输入与解压预算随限额档案变化，默认大文件档案（1 GiB / 2 GiB） */
-    static long maxInput() {
-        return OfficeLimits.maxInputBytes();
-    }
-
-    static long maxExpanded() {
-        return OfficeLimits.maxExpandedBytes();
-    }
-
-    static int maxImageDimension() {
-        return OfficeLimits.maxImageDimension();
-    }
+    static final long MAX_INPUT = 128L * 1024 * 1024;
+    static final long MAX_EXPANDED = 256L * 1024 * 1024;
+    static final int MAX_IMAGE_DIMENSION = 4096;
     static final class Image {
         final Bitmap bitmap;
         final long nextPixels;
@@ -66,7 +56,7 @@ final class OfficePackage implements Closeable {
         try {
             checkCancelled();
             if (retained != null) {
-                if (file.length() > maxInput()) throw new IOException("Document exceeds the input size limit");
+                if (file.length() > MAX_INPUT) throw new IOException("Document exceeds 128 MiB input limit");
             } else {
                 try (InputStream input = "file".equals(scheme) ? OfficeCache.openInput(new File(uri.getPath())) : context.getContentResolver().openInputStream(uri);
                      FileOutputStream output = new FileOutputStream(file)) {
@@ -76,7 +66,7 @@ final class OfficePackage implements Closeable {
                     int count;
                     while ((count = input.read(buffer)) != -1) {
                         checkCancelled();
-                        if ((size += count) > maxInput()) throw new IOException("Document exceeds the input size limit");
+                        if ((size += count) > MAX_INPUT) throw new IOException("Document exceeds 128 MiB input limit");
                         output.write(buffer, 0, count);
                     }
                 }
@@ -117,8 +107,7 @@ final class OfficePackage implements Closeable {
         OfficeCache.Entry cache = materialize(context, uri);
         boolean complete = false;
         try {
-            verifyContainer(cache.getFile());
-            OfficePackage opened = new OfficePackage(cache, DocumentDecoder.decode(NativeCore.parseCurrent(cache.getFile().getAbsolutePath(), false)));
+            OfficePackage opened = new OfficePackage(cache, DocumentDecoder.decode(NativeCore.parse(cache.getFile().getAbsolutePath())));
             checkCancelled();
             complete = true;
             return opened;
@@ -127,29 +116,6 @@ final class OfficePackage implements Closeable {
                 cache.close();
             }
         }
-    }
-
-    /**
-     * 打开前先确认文件确实是 Office 容器：
-     * 0 字节或非 ZIP / 非 OLE2 的文件直接给出可读原因，避免一路走到原生层
-     * 只看到一句 "Invalid Office ZIP: ... Missing ZIP end record"。
-     */
-    private static void verifyContainer(File file) throws IOException {
-        long size = file.length();
-        if (size <= 0) throw new IOException("文件为空（0 字节），没有可预览的内容");
-        byte[] head = new byte[8];
-        int read;
-        try (RandomAccessFile probe = new RandomAccessFile(file, "r")) {
-            read = probe.read(head);
-        }
-        boolean zip = read >= 2 && head[0] == 'P' && head[1] == 'K';
-        boolean ole = read >= 8
-                && (head[0] & 0xff) == 0xD0 && (head[1] & 0xff) == 0xCF
-                && (head[2] & 0xff) == 0x11 && (head[3] & 0xff) == 0xE0
-                && (head[4] & 0xff) == 0xA1 && (head[5] & 0xff) == 0xB1
-                && (head[6] & 0xff) == 0x1A && (head[7] & 0xff) == 0xE1;
-        if (zip || ole) return;
-        throw new IOException("不是有效的 Office 文档：文件头既不是 OOXML 的 ZIP（PK），也不是 97-2003 的 OLE2 复合文件");
     }
 
     synchronized byte[] read(String part) throws IOException {
@@ -173,7 +139,7 @@ final class OfficePackage implements Closeable {
                     charged = partBytes;
                     readSizes.put(part, charged);
                 }
-                if ((long) output.size() + n > limit || readBytes > maxExpanded()) throw new IOException("Document part or read budget exceeded");
+                if ((long) output.size() + n > limit || readBytes > MAX_EXPANDED) throw new IOException("Document part or read budget exceeded");
                 output.write(buffer, 0, n);
             }
             return output.toByteArray();
@@ -189,16 +155,16 @@ final class OfficePackage implements Closeable {
         if (options.outWidth <= 0 || options.outHeight <= 0) return new Image(null, Long.MAX_VALUE);
         options.inSampleSize = 1;
         while (sampledPixels(options) > pixelLimit
-                || (options.outWidth + (long) options.inSampleSize - 1) / options.inSampleSize > maxImageDimension()
-                || (options.outHeight + (long) options.inSampleSize - 1) / options.inSampleSize > maxImageDimension()) {
+                || (options.outWidth + (long) options.inSampleSize - 1) / options.inSampleSize > MAX_IMAGE_DIMENSION
+                || (options.outHeight + (long) options.inSampleSize - 1) / options.inSampleSize > MAX_IMAGE_DIMENSION) {
             if (options.inSampleSize >= 1 << 30) throw new IOException("Image dimensions exceed decode limit");
             options.inSampleSize *= 2;
         }
         long nextPixels = Long.MAX_VALUE;
         if (options.inSampleSize > 1) {
             options.inSampleSize /= 2;
-            if ((options.outWidth + (long) options.inSampleSize - 1) / options.inSampleSize <= maxImageDimension()
-                    && (options.outHeight + (long) options.inSampleSize - 1) / options.inSampleSize <= maxImageDimension()) {
+            if ((options.outWidth + (long) options.inSampleSize - 1) / options.inSampleSize <= MAX_IMAGE_DIMENSION
+                    && (options.outHeight + (long) options.inSampleSize - 1) / options.inSampleSize <= MAX_IMAGE_DIMENSION) {
                 nextPixels = sampledPixels(options);
             }
             options.inSampleSize *= 2;

@@ -106,13 +106,11 @@ impl Parser<'_> {
         let relationships = self.package.relationships(part)?;
         let saved_relationships = std::mem::replace(&mut self.relationships, relationships);
         // 页眉页脚使用更小的块数量上限，保证 core 不会输出平台层解码会拒绝的模型
-        let saved_limit = std::mem::replace(&mut self.block_limit, super::section_limit());
+        let saved_limit = std::mem::replace(&mut self.block_limit, super::SECTION_LIMIT);
         let saved_style_id = self.last_style_id.take();
         let saved_contextual = std::mem::replace(&mut self.last_contextual, false);
         // 页眉页脚是封面的一部分，不受正文首屏预算约束
         let saved_budget = self.budget.take();
-        // 页眉页脚部件不参与编辑回写：解析期间关闭源区间标注
-        let saved_source = self.source_part.take();
         // 临时交换 blocks，让 body() 把解析结果写入临时 Vec；text_bytes 在 body() 内正常累计
         let saved = std::mem::take(&mut self.document.blocks);
         let result = self.body(&root);
@@ -120,7 +118,6 @@ impl Parser<'_> {
         self.last_style_id = saved_style_id;
         self.last_contextual = saved_contextual;
         self.budget = saved_budget;
-        self.source_part = saved_source;
         self.block_limit = saved_limit;
         self.relationships = saved_relationships;
         result?;

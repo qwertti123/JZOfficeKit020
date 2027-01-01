@@ -19,12 +19,7 @@ use std::io::Read;
 use std::path::Path;
 
 /// 完整解析时最多读取的原始文件字节数（16 MiB）
-/// CSV 文本读取上限：按限额档案的输入上限取值，标准档案保持历史 16 MiB 行为
-fn max_file_bytes() -> u64 {
-    crate::limits::current()
-        .max_input_bytes
-        .min(512 * 1024 * 1024)
-}
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// 首屏封面模式最多读取的原始文件字节数（128 KiB）
 const FIRST_VIEWPORT_READ_BYTES: u64 = 128 * 1024;
 /// 首屏封面模式最多解析的行数（足够填满封面缩略图，避免扫描巨型文件）
@@ -32,6 +27,10 @@ const FIRST_VIEWPORT_MAX_ROWS: usize = 64;
 /// 元数据速读时用于二进制探测的字节上限（4 KiB）
 const METADATA_PROBE_BYTES: u64 = 4 * 1024;
 
+const MAX_ROWS: usize = 10_000;
+const MAX_COLUMNS: usize = 256;
+const MAX_CELLS: usize = 50_000;
+const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CELL_UTF16_LEN: usize = 4_096;
 
 const DEFAULT_ROW_HEIGHT: f32 = 20.0;
@@ -78,9 +77,10 @@ pub(crate) fn parse_file(
     path: &Path,
     kind: DelimitedKind,
     scope: Scope,
+    limits: crate::ParseLimits,
 ) -> Result<Document> {
     let name = sheet_name_from_path(path);
-    parse_reader_with_name(file, kind, &name, scope)
+    parse_reader_with_name(file, kind, &name, scope, limits)
 }
 
 /// 轻量元数据速读：仅探测文件可读性与非二进制合法性，不扫描全表内容
@@ -99,15 +99,19 @@ pub(crate) fn metadata_file(file: File, path: &Path) -> Result<Metadata> {
     })
 }
 
-/// 从 reader 解析 CSV / TSV 内容并构建 `Kind::XLSX` 单工作表模型
+/// 从 reader 解析 CSV / TSV 内容并构建 `Kind::XLSX` 单工作表模型。
+///
+/// CSV 沿用「截断 + 警告」的既有语义（不因超限报错）：`limits` 只能收紧
+/// 读取字节、行数与列数的截断上限，不能放宽 CSV 自身的硬上限。
 pub(crate) fn parse_reader_with_name(
     reader: impl Read,
     kind: DelimitedKind,
     sheet_name: &str,
     scope: Scope,
+    limits: crate::ParseLimits,
 ) -> Result<Document> {
     let read_limit = match scope {
-        Scope::Full => max_file_bytes(),
+        Scope::Full => MAX_FILE_BYTES.min(limits.max_input_bytes),
         Scope::FirstViewport => FIRST_VIEWPORT_READ_BYTES,
     };
     let mut raw = Vec::new();
@@ -140,21 +144,25 @@ pub(crate) fn parse_reader_with_name(
             }
         }
         if scope == Scope::Full {
-            document.warn("CSV file exceeds 16 MiB read limit; remaining content is truncated");
+            document.warn(&format!(
+                "CSV file exceeds {read_limit} byte read limit; remaining content is truncated"
+            ));
         }
     }
 
     let (delimiter, body) = resolve_delimiter(&decoded, kind);
     let max_rows = match scope {
-        Scope::Full => crate::limits::current().max_rows as usize,
+        Scope::Full => MAX_ROWS.min(limits.max_sheet_rows as usize),
         Scope::FirstViewport => FIRST_VIEWPORT_MAX_ROWS,
     };
+    let max_columns = MAX_COLUMNS.min(limits.max_sheet_columns as usize);
 
     let sheet = build_sheet(
         sheet_name,
         body,
         delimiter,
         max_rows,
+        max_columns,
         scope == Scope::Full,
         &mut document,
     );
@@ -389,6 +397,7 @@ fn build_sheet(
     body: &str,
     delimiter: u8,
     max_rows: usize,
+    max_columns: usize,
     emit_truncation_warnings: bool,
     document: &mut Document,
 ) -> Sheet {
@@ -411,10 +420,9 @@ fn build_sheet(
             truncated_rows = true;
             break;
         }
-        let column_budget = crate::limits::current().max_columns as usize;
-        if row_buf.len() > column_budget {
+        if row_buf.len() > max_columns {
             truncated_columns = true;
-            row_buf.truncate(column_budget);
+            row_buf.truncate(max_columns);
         }
 
         let mut row_height = DEFAULT_ROW_HEIGHT;
@@ -427,15 +435,14 @@ fn build_sheet(
             if raw_field.is_empty() {
                 continue;
             }
-            if cells.len() >= crate::limits::current().max_cells {
+            if cells.len() >= MAX_CELLS {
                 truncated_cells = true;
                 break;
             }
             let normalized = normalize_cell_newlines(&raw_field);
             let text = truncate_utf16(normalized.as_ref(), MAX_CELL_UTF16_LEN);
 
-            if total_text_bytes.saturating_add(text.len()) > crate::limits::current().max_text_bytes
-            {
+            if total_text_bytes.saturating_add(text.len()) > MAX_TEXT_BYTES {
                 truncated_text = true;
                 break;
             }
@@ -463,6 +470,8 @@ fn build_sheet(
                 style,
                 numeric,
                 link: None,
+                value: None,
+                cf: None,
             });
         }
 

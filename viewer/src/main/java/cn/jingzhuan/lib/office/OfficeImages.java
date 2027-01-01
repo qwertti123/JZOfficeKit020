@@ -18,10 +18,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Owns a document's image source; cache state belongs to the main thread. */
 final class OfficeImages {
-    /** 当前档案下单张图片的像素预算 */
-    static long maxPixels() {
-        return OfficeLimits.maxImagePixels();
-    }
+    static final long MAX_PIXELS = 8_000_000;
     static final int MAX_CACHED_IMAGES = 32;
     final Map<String, Bitmap> bitmaps = new LinkedHashMap<>(16, 0.75f, true);
     final Set<String> wanted = new LinkedHashSet<>();
@@ -59,7 +56,7 @@ final class OfficeImages {
                 if (bitmap == null || next == null || next != Long.MAX_VALUE) fullSize = false;
                 neededPixels += bitmap != null ? pixels(bitmap) : limit;
             }
-            boolean needsDownsize = !fullSize && neededPixels > maxPixels();
+            boolean needsDownsize = !fullSize && neededPixels > MAX_PIXELS;
             Iterator<Map.Entry<String, Bitmap>> entries = bitmaps.entrySet().iterator();
             while (entries.hasNext()) {
                 Map.Entry<String, Bitmap> entry = entries.next();
@@ -85,7 +82,7 @@ final class OfficeImages {
         return true;
     }
 
-    private long pixelLimit() { return maxPixels() / Math.max(1, wanted.size()); }
+    private long pixelLimit() { return MAX_PIXELS / Math.max(1, wanted.size()); }
 
     private static long pixels(Bitmap bitmap) { return bitmap == null ? 0 : (long) bitmap.getWidth() * bitmap.getHeight(); }
 
@@ -93,7 +90,7 @@ final class OfficeImages {
         long total = 0;
         for (Bitmap bitmap : bitmaps.values()) total += pixels(bitmap);
         Iterator<Map.Entry<String, Bitmap>> entries = bitmaps.entrySet().iterator();
-        while (entries.hasNext() && (total > maxPixels() || bitmaps.size() > MAX_CACHED_IMAGES)) {
+        while (entries.hasNext() && (total > MAX_PIXELS || bitmaps.size() > MAX_CACHED_IMAGES)) {
             Map.Entry<String, Bitmap> entry = entries.next();
             if (wanted.contains(entry.getKey())) continue;
             total -= pixels(entry.getValue());
@@ -107,7 +104,7 @@ final class OfficeImages {
         if (closed || suspended || loading) return;
         String missing = null;
         long budget = pixelLimit();
-        long available = maxPixels();
+        long available = MAX_PIXELS;
         for (String part : wanted) available -= pixels(bitmaps.get(part));
         // Make room before loading new entries, while keeping each old bitmap until replacement.
         for (String part : wanted) if (resizePending.contains(part)) { missing = part; break; }

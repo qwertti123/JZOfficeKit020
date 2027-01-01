@@ -1,15 +1,27 @@
+#[cfg(feature = "pptx")]
 use super::colors::Theme;
+#[cfg(feature = "pptx")]
 use super::geometry::Bounds;
+#[cfg(feature = "pptx")]
 use super::inheritance;
+#[cfg(feature = "pptx")]
 use super::parts::Part;
+#[cfg(feature = "pptx")]
 use super::styles::Styles;
+#[cfg(feature = "pptx")]
 use super::text::{RunOverride, Text};
+#[cfg(feature = "pptx")]
 use super::transform::{self, Transform};
+#[cfg(feature = "pptx")]
 use super::{flag, relation_id, Budget};
-use crate::model::{Document, Element, ElementType, GradientFill, ImageCrop, Page, Paragraph};
+use crate::model::{Document, ImageCrop};
+#[cfg(feature = "pptx")]
+use crate::model::{Element, ElementType, GradientFill, Page, Paragraph};
 use crate::xml::Node;
+#[cfg(feature = "pptx")]
 use crate::{Package, Result};
 
+#[cfg(feature = "pptx")]
 pub(super) struct Render<'a> {
     pub doc: &'a mut Document,
     pub theme: &'a Theme,
@@ -25,6 +37,7 @@ pub(super) struct Render<'a> {
     pub slide_pages: &'a std::collections::HashMap<String, usize>,
 }
 
+#[cfg(feature = "pptx")]
 #[derive(Clone, Copy)]
 pub(super) struct ShapeTree<'a> {
     pub part: &'a Part,
@@ -32,6 +45,7 @@ pub(super) struct ShapeTree<'a> {
     pub transform: Transform,
 }
 
+#[cfg(feature = "pptx")]
 impl Render<'_> {
     pub fn background(&mut self, page: &mut Page, sources: [&Part; 3]) -> Result<()> {
         for part in sources {
@@ -45,6 +59,7 @@ impl Render<'_> {
                     .and_then(|n| part.rels.get(relation_id(n, "embed")))
                     .filter(|p| self.pkg.has(p));
                 if let Some(path) = picture {
+                    self.pkg.note_image_part(path);
                     let background = Element {
                         kind: ElementType::IMAGE,
                         width: page.width,
@@ -237,6 +252,7 @@ impl Render<'_> {
                 .warn("PPTX linked or missing pictures were omitted.");
             return None;
         };
+        self.pkg.note_image_part(path);
         let image_crop = fill
             .and_then(|n| n.child("srcRect"))
             .and_then(|crop| parse_image_crop(crop, self.doc));
@@ -333,6 +349,7 @@ impl Render<'_> {
 
 const MIN_SOURCE_FRACTION: f32 = 0.001;
 
+#[cfg(feature = "pptx")]
 fn parse_image_crop(crop: &Node, doc: &mut Document) -> Option<ImageCrop> {
     parse_image_crop_with_warning(
         crop,
@@ -396,6 +413,7 @@ fn parse_crop_percent(value: &str) -> Option<f32> {
 }
 
 /// 解析形状或图片 `nv*Pr/cNvPr/hlinkClick` 上的超链接目标。
+#[cfg(feature = "pptx")]
 fn shape_hyperlink(
     shape: &Node,
     part: &Part,

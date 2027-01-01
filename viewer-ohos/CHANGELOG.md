@@ -1,5 +1,119 @@
 # 更新日志
 
+## 0.23.2
+
+发布页面：[v0.23.2 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.23.2)。
+
+### 批注（0.23 批次 3 第一阶段）
+
+- **正文更新与批量重定位（`core`）**：`AnnotationSidecar` 新增 `update_body`（更新批注正文与修改时间）；新增 `relocate_sidecar_annotations`，对 sidecar 内全部文本锚点按当前文档批量重定位，孤立锚点保持原状并计入结果。
+- **PDF 锚点形状修正（`core`，仅 sidecar）**：`PdfAnchor` 由单矩形改为矩形数组 `rects`（逐段矩形、不存并集），并新增截断的原文片段 `quote` 作校验指纹与坐标空间字段（`coord_space` / `origin` / `unit`，默认未旋转 PDF 用户空间）；`schema_version` 保持 1 不变，本次为落盘前的形状修正，既有几何锚点语义不变。`core` 仍不解析 PDF。
+- **批注 C-ABI 导出（`viewer-macos`）**：macOS 原生层新增 12 个批注导出（sidecar 加载 / 保存、docx / xlsx / pptx 锚点捕获、PDF 锚点构造、插入、更新正文、回复、状态变更、软删除与批量重定位），头文件与 `scripts/build-macos.sh` 符号白名单同步，CI 新增导出符号核对步与头文件 / 实现 / 白名单三方对账测试。
+
+### 条件格式（`core`，XLSX）
+
+- **原始值保留与规则解析**：单元格保留原始数值供条件格式求值；解析工作表条件格式规则与 `styles.xml` 的 `dxfs` 差异样式表。
+- **解析期求值**：`dataBar`（数据条）与 `colorScale`（色阶）在解析期求值，结果写入单元格的稀疏条件格式字段，查看器无需原始规则即可绘制；`cellIs` / `expression` 类规则本版不求值。
+
+### 修复（`viewer-macos`）
+
+- **预览加载代次守卫**：`OfficePreviewView` 加载引入 generation 守卫，快速切换文档时丢弃已取消或过期的解析结果（含异常分支），避免旧文档结果覆盖当前文档。
+
+### 文档与许可
+
+- **NOTICE**：新增 NOTICE，标注条件格式实现参照移植的来源（Apache-2.0 通道），HAR 打包同步包含 NOTICE。
+- **ADR-0005**：Web 平台定走 WASM 桥接（新增 `viewer-web` 方向，core 三处以 wasm32 条件编译收敛），实现未启动。
+- **ADR-0006**：给 core 加 PDF 支持定为独立 crate + 默认关的 `pdf` feature，L1 只做结构与文本层，实现未启动。
+
+## 0.23.1
+
+发布页面：[v0.23.1 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.23.1)。
+
+### 修复（`viewer-macos`）
+
+- **横向滚动条按需开启**：预览的横向滚动改为仅在页面按当前缩放宽度超出可视宽度时启用，去掉页面未超宽时底部常驻的横向滚动条；XLSX 保持双向滚动不变。
+- **滚动页码发布时机**：画布的滚动页码检测改为合并连续结果、延后到下一轮主队列再发布当前页状态，修复同步发布在 macOS 26+ 约束更新阶段触发的崩溃（OfficePeek 0.11.0 已复现）。
+
+## 0.23.0
+
+发布页面：[v0.23.0 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.23.0)。
+
+### 批注（0.23 批次 1）
+
+- **批注 sidecar（`core`）**：新增 `annotations` 模块——批注独立保存在原文档之外的 JSON sidecar 中，原文件保持只读。格式带 `schema_version`（当前 1）与逐级迁移链：旧版自动迁移，未知高版本明确报错（`Error::UnsupportedSidecarVersion`），不静默吞数据；写回走临时文件加重命名替换。批注模型含作者、时间、类型（高亮 / 文字批注）、正文、一层回复链、状态（open / resolved）与软删标记。格式决策见 ADR-0002。
+- **DOCX 锚点与重定位（`core`）**：锚点复用 0.22 语义位置契约（区域 + 块序号 + 段落序号 + UTF-16 字符区间），并保存引用原文片段、片段指纹与前后文；文档被编辑后按引用原文重定位（`relocate_docx_anchor`），改一个字或插入段落仍能跟到正确位置，原文消失或位置多义时判为孤立（orphaned）而不猜测错位。锚点同时携带结构化定位预留扩展（部件路径 / 工作表名 / 几何页与矩形，本批恒为空），供后续 xlsx / pptx / pdf 锚点批次填充。
+
+### 批注（0.23 批次 2）
+
+- **XLSX / PPTX 锚点与重定位（`core`）**：锚点扩展到电子表格与演示文稿——XLSX 锚点记录工作表名与单元格引用（`XlsxAnchor`，复用搜索命中的单元格定位口径），PPTX 锚点记录幻灯片序号与元素内文本位置（`PptxAnchor`）；两者均保存引用原文片段、指纹与前后文，文档编辑后按引用原文重定位（`relocate_xlsx_anchor` / `relocate_pptx_anchor`），可跟随插入行与幻灯片顺序变化，原文消失或位置多义时同样判为孤立（orphaned）而不猜测错位。sidecar `schema_version` 保持 1 不变：新增锚点变体是 ADR-0002 预定的加法扩展，既有 DOCX 锚点序列化形状不变。
+- **PDF 几何锚点（`core`，仅 sidecar）**：新增 `PdfAnchor`（页序号 + 矩形区域），供查看器层以同一 sidecar 格式记录 PDF 批注。`core` 不解析 PDF，只负责该变体的存储与校验（坐标为有限值、宽高为正、锚点本体与扩展字段一致），不提供原文重定位。
+- **批注管理 API（`core`）**：`AnnotationSidecar` 补齐查看器接入所需的操作面——按状态 / 类型 / 是否包含软删筛选的列表查询（`AnnotationFilter`、`list`，默认不含软删）、新增批注（`insert`，校验 id 唯一与 PDF 锚点合法性）、追加回复（`reply_to`）、解决与重开（`resolve` / `reopen`）、软删除（`soft_delete`，重复软删为无操作）；已软删的批注不可再回复或变更状态。
+
+### 批注加固（`core`）
+
+- **sidecar 落盘与校验**：`save_path` 改为唯一临时文件 + `sync_all` + 重命名 + 目录同步的原子落盘；加载与 capture 期校验文档类型、定位器形状与 PDF / 文本锚点不变量，不合法数据明确报错、不静默接受；迁移链逐级回写 `schema_version`。
+- **重定位消歧**：候选纳入重叠匹配并设上限，消歧改为唯一上下文优先于旧位置，重定位保留锚点扩展字段；UTF-16 偏移改增量扫描。
+
+### 构建与桥接
+
+- **Cargo feature 模块化（`core`）**：解析能力按格式拆分 feature（默认含 docx / xlsx / pptx / csv / charts / search / annotations，`annotations` 依赖 `search`）；`zip` 改走 flate2 的 rust_backend，`roxmltree` 仅用 std。三处桥接（Android / HarmonyOS / macOS）统一转发 core feature 并去掉未用依赖；桥接层暂不转发 `annotations`（尚无对应的 JNI / NAPI / C-ABI 导出接口）。CI 新增 core feature 组合与 feature_flags 测试检查。
+
+### 搜索（`viewer-macos`）
+
+- **命中语义字段解码**：`OfficeSearchMatch` 补齐 `region` 与 `blockIndex` 解码，与 core 0.22 起的搜索 JSON 契约对齐。
+- **任意命中跳转**：`OfficePreviewController` 新增 `selectMatch(at:)`，可直接跳到任意一条命中（PPTX 切页、XLSX 切表、命中矩形高亮与视口滚动），供查看器实现搜索结果列表。
+
+
+## 0.22.0
+
+发布页面：[v0.22.0 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.22.0)。
+
+本版本为全文搜索补齐语义锚点与检索选项，并把分散在各解析器中的资源限额收敛为可配置的类型化限额；`schemaVersion` 保持 **9** 不变（搜索命中是独立 JSON 协议，不属于文档模型）。
+
+### 搜索
+
+- **语义锚点（`core`）**：全文检索（0.20 起已有，覆盖 DOCX / PPTX / XLSX 正文）本版补齐命中位置——DOCX 命中新增 `region`（`HEADER` / `BODY` / `FOOTER`）与 `blockIndex`（区域内块序号）两个可选字段，与既有段落序号、行列与 UTF-16 字符区间一起构成完整语义位置；`elementIndex` 的三区合并流语义不变，三端既有高亮协议不受影响。该语义位置即 0.23 批注锚点的定位契约，索引条目按语义位置存储而非页码/矩形。PDF 无文本层，不在搜索范围内。
+- **检索选项（`core`）**：新增 `SearchOptions`（`caseSensitive` / `wholeWord`，默认均为关，即原有忽略大小写子串行为）与 `search_document_with_options` / `search_path_with_options` / `search_path_with_options_to_json` / `Document::search_with_options`；索引与选项无关，缓存索引可跨选项复用。
+
+### 限额
+
+- **可配置限额（`core`）**：新增 `ParseLimits` 与 `parse_path_with_limits` / `parse_reader_with_limits` / `parse_path_with_limits_to_json` 入口，默认值与此前硬编码逐项一致：输入字节 128 MiB、解压总大小 256 MiB、表格行数 500 / 列数 32、工作表行数 10,000 / 列数 256；新增图片总像素计量（默认 2 亿像素，核心只读图片文件头取声明尺寸、不解码像素，作为平台解码前的纵深防线）。超限返回类型化错误 `Error::LimitExceeded(LimitError { kind, limit, actual })`，`kind` 区分七类限额，解析干净失败不 panic；CSV 保持既有截断语义，`ParseLimits` 只能收紧其上限。未在 `ParseLimits` 中的内部一致性上限（文本字节、块计数、样式数等）维持原有行为。
+
+### 修复
+
+- **macOS 显式换行段落排版（`viewer-macos`）**：`<w:br/>` 在模型层转换为段内 `\n`，此前 macOS 排版把含 `\n` 的整段直接交给 CoreText 折行——`CTTypesetterSuggestLineBreak` 不保证在 `\n` 处断行，相邻行可被合并为一个 `CTLine`；且两端对齐段落中除末行外的每一行都被 `CTLineCreateJustifiedLine` 拉伸，br 结尾的行（代码块、注释行）被撑满整行宽、等宽对齐丢失。现改为先按 `\n` 切分行段、段内按宽度折行（与鸿蒙端实现一致），br 结尾行不参与两端拉伸；行高下限取行内各 Run 字体的 ascent+descent，避免 CTLine 排版边界偏小时相邻行字形侵入。选区模型同步采用相同切分，保证选区几何与渲染逐行一致。
+
+## 0.21.1
+
+发布页面：[v0.21.1 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.21.1)。
+
+本版本为 macOS XCFramework 剥离无用 LLVM bitcode 并加体积门禁的修复版，功能与 `schemaVersion`（**9**）与 0.21.0 一致。
+
+### 修复
+
+- **macOS XCFramework 体积（`viewer-macos`）**：Rust fat LTO 把 LLVM bitcode 嵌入静态库（`__LLVM,__bitcode` 段占 79.3%），macOS 链接不消费 bitcode、App 链接时即被丢弃，却把 0.21.0 的 `CJZOffice-0.21.0.xcframework.zip` 撑到 12,589,457 B（约 12.0 MiB）。`scripts/build-macos.sh` 在 `ld -r` 后用 Rust 工具链 `llvm-tools` 的 `llvm-objcopy --remove-section` 删除 `__LLVM` 段各节（Xcode 15 起 `xcrun bitcode_strip` 已失效），并加双门禁：静态库残留 `__bitcode` 段或 XCFramework zip 超过 4 MiB 预算（按 0.21.0 产物实测剥离后约 2.28 MB 定值）即构建失败。实际 0.21.1 产物大小见 README 产物体积表（发布后回填）。
+
+## 0.21.0
+
+发布页面：[v0.21.0 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.21.0)。
+
+本版本在 `core` 为 DOCX 表格补齐单元格内边距、行高、百分比列宽与 autofit 等宽网格解析，鸿蒙端既有 `rowHeights` / `cellPaddings` 排版与选区逻辑直接受益；同时修复混合 dxa/pct 列宽被整表丢弃、单元格边距 `type="nil"` 未生效，以及元数据与首屏被全量解析计数上限误伤的问题，并新增解析器 cargo-fuzz 目标与解析耗时基准基线，`schemaVersion` 保持 **9** 不变。
+
+### 排版与特性
+
+- **DOCX 表格解析补齐（`core` / `viewer-ohos`）**：解析 `w:tblCellMar` / `w:tcMar` 单元格内边距（兼容 `left`/`right` 与逻辑方向 `start`/`end`）、`w:trHeight` 行高、`w:tcW` / `w:tblW` 百分比宽度，autofit 表格按等宽网格归一化列宽，写入既有可选字段 `rowHeights` 与 `cellPaddings`。
+
+### 修复
+
+- **混合列宽**：混用 dxa 与 pct 列宽时按列判断，未声明 dxa 的列按百分比取宽，此前百分比列宽会被整表忽略。
+- **单元格边距 `type="nil"`**：该边内边距置 0 并覆盖表格默认值，此前被忽略而沿用默认边距。
+- **元数据与首屏上限**：`metadata` 与首屏视口解析不再受全量解析计数上限误伤。
+
+### 优化与测试
+
+- **模糊测试与基准（`core`）**：新增文档解析器 cargo-fuzz 目标与解析耗时 bench 基线（`docs/BENCHMARKS.md`）；清理 clippy 1.99 新增 lint 并锁定 clippy MSRV。
+- **测试**：`jz-office-core` 共 **593** 项测试通过，新增 DOCX 表格混合列宽与 `type="nil"` 边距用例。
+
 ## 0.20.0
 
 发布页面：[v0.20.0 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.20.0)。

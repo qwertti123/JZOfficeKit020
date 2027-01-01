@@ -30,11 +30,6 @@ public class OfficeSearchBar extends LinearLayout {
     private final TextView prevButton;
     private final TextView nextButton;
     private final TextView closeButton;
-    /** 区分大小写与整词匹配开关（基础搜索选项） */
-    private final TextView caseButton;
-    private final TextView wordButton;
-    private boolean caseSensitive;
-    private boolean wholeWord;
 
     private OfficePreviewView attachedPreview;
     private OfficePreviewView.SearchListener searchListener;
@@ -90,24 +85,6 @@ public class OfficeSearchBar extends LinearLayout {
         countView.setVisibility(GONE);
         addView(countView, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
-        // 区分大小写开关
-        caseButton = createActionButton("Aa", "区分大小写", v -> {
-            caseSensitive = !caseSensitive;
-            v.setAlpha(caseSensitive ? 1f : 0.45f);
-            rerunSearch();
-        });
-        caseButton.setAlpha(0.45f);
-        addView(caseButton);
-
-        // 整词匹配开关
-        wordButton = createActionButton("ab", "整词匹配", v -> {
-            wholeWord = !wholeWord;
-            v.setAlpha(wholeWord ? 1f : 0.45f);
-            rerunSearch();
-        });
-        wordButton.setAlpha(0.45f);
-        addView(wordButton);
-
         // 上一个按钮
         prevButton = createActionButton("▲", "上一个匹配项", v -> {
             if (attachedPreview != null) attachedPreview.findPrevious();
@@ -130,7 +107,7 @@ public class OfficeSearchBar extends LinearLayout {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
                 if (attachedPreview != null) {
-                    attachedPreview.search(s != null ? s.toString() : "", caseSensitive, wholeWord, 0, null);
+                    attachedPreview.search(s != null ? s.toString() : "");
                 }
             }
         });
@@ -147,13 +124,6 @@ public class OfficeSearchBar extends LinearLayout {
         });
 
         setVisibility(GONE);
-    }
-
-    /** 选项变化后用当前关键词重新检索 */
-    private void rerunSearch() {
-        if (attachedPreview == null) return;
-        String query = inputView.getText() != null ? inputView.getText().toString() : "";
-        attachedPreview.search(query, caseSensitive, wholeWord, 0, null);
     }
 
     private TextView createActionButton(String text, String contentDescription, OnClickListener listener) {

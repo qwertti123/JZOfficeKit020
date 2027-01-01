@@ -65,7 +65,7 @@ public final class OfficeThumbnail {
         try {
             cache = OfficePackage.materialize(context.getApplicationContext(), uri);
             // 封面只取首页：走首屏解析，避免为一张缩略图承担整篇文档的解析成本
-            OfficeDocument document = DocumentDecoder.decode(NativeCore.parseCurrent(cache.getFile().getAbsolutePath(), true));
+            OfficeDocument document = DocumentDecoder.decode(NativeCore.parseFirstViewport(cache.getFile().getAbsolutePath()));
             pkg = new OfficePackage(cache, document);
             if (document.kind == OfficeDocument.Kind.PPTX) {
                 return renderPptxThumbnail(pkg, document, maxTargetWidth, maxTargetHeight);
@@ -189,7 +189,7 @@ public final class OfficeThumbnail {
         Set<String> needed = new LinkedHashSet<>();
         sheetRenderer.collectVisibleImages(viewport, needed);
         Map<String, Bitmap> decodedImages = new HashMap<>();
-        long pixelBudget = OfficeImages.maxPixels() / Math.max(1, needed.size());
+        long pixelBudget = OfficeImages.MAX_PIXELS / Math.max(1, needed.size());
         try {
             if (pkg != null) {
                 for (String part : needed) {

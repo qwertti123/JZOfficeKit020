@@ -594,22 +594,23 @@ fn enforces_path_command_budget() -> TestResult {
 
 #[test]
 fn drawings_count_towards_the_element_budget() -> TestResult {
-    jz_office_core::with_profile(jz_office_core::Profile::Standard, || {
-        // 带 txBody 的形状每个锚点产出 2 个元素（PATH + TEXT），统一计入 5_000 元素预算。
-        // 用 2 张工作表各 1_251 个锚点累计 5_004 > 5_000 必须被拒绝。
-        let one = r#"<xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="E53935"/></a:solidFill></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>t</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>"#;
-        let anchors = one.repeat(1_251);
-        let result = parse_reader(Cursor::new(archive(&multi_sheet_parts(
-            2,
-            &drawing(&anchors),
-        ))?));
-        assert!(
-            matches!(result, Err(Error::Limit(_))),
-            "超过 5000 元素必须被拒绝: {:?}",
-            result.map(|document| document.sheets[0].elements.len())
-        );
-        Ok(())
-    })
+    // 带 txBody 的形状每个锚点产出 2 个元素（PATH + TEXT），统一计入 5_000 元素预算。
+    // 用 2 张工作表各 1_251 个锚点累计 5_004 > 5_000 必须被拒绝。
+    let one = r#"<xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="E53935"/></a:solidFill></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>t</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>"#;
+    let anchors = one.repeat(1_251);
+    let result = parse_reader(Cursor::new(archive(&multi_sheet_parts(
+        2,
+        &drawing(&anchors),
+    ))?));
+    assert!(
+        matches!(
+            result,
+            Err(Error::Limit("XLSX exceeds 5000 drawing elements"))
+        ),
+        "超过 5000 元素必须被拒绝: {:?}",
+        result.map(|document| document.sheets[0].elements.len())
+    );
+    Ok(())
 }
 
 #[test]

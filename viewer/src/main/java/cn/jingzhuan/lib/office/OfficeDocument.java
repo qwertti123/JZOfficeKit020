@@ -24,8 +24,6 @@ final class OfficeDocument {
     float headerDistance, footerDistance;
     float marginTop, marginBottom, marginLeft, marginRight;
     final List<OutlineItem> outline = new ArrayList<>();
-    /** 可编辑部件的 ZIP 内路径，下标与 {@link SourceSpan#part} 对应 */
-    final List<String> sourceParts = new ArrayList<>();
 
     void warn(String message) {
         if (!warnings.contains(message)) warnings.add(message);
@@ -121,21 +119,6 @@ final class OfficeDocument {
         int background;
         int borderTop, borderBottom, borderLeft, borderRight;
         float borderWidth;
-        /** 段落在源 XML 中的字节区间，编辑回写时使用；只读预览忽略 */
-        SourceSpan source;
-    }
-
-    /** 可编辑定位信息：部件下标 + 部件内 UTF-8 字节区间 */
-    static final class SourceSpan {
-        final int part;
-        final int start;
-        final int end;
-
-        SourceSpan(int part, int start, int end) {
-            this.part = part;
-            this.start = start;
-            this.end = end;
-        }
     }
 
     static final class Run {

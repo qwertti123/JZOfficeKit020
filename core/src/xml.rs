@@ -1,4 +1,9 @@
-use crate::{limits, Error, Result};
+#![cfg_attr(
+    not(any(feature = "docx", feature = "xlsx", feature = "pptx")),
+    allow(dead_code)
+)]
+
+use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Node {
@@ -6,10 +11,6 @@ pub(crate) struct Node {
     pub attrs: Vec<(String, String)>,
     pub children: Vec<Node>,
     pub text: String,
-    /// 元素在解码后 XML 文本中的字节起点（含起始标签），编辑功能据此定位原始片段
-    pub start: usize,
-    /// 元素在解码后 XML 文本中的字节终点（不含结束标签），自闭合标签时与 `start` 相等
-    pub end: usize,
 }
 
 impl Node {
@@ -36,9 +37,8 @@ impl Node {
     }
 }
 
-/// 把部件字节解码为 XML 文本（UTF-8，或带 BOM 的 UTF-16），供解析与编辑共用同一份文本
-pub(crate) fn decode(bytes: &[u8]) -> Result<String> {
-    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+pub(crate) fn parse(bytes: Vec<u8>) -> Result<Node> {
+    let text = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         if !bytes.len().is_multiple_of(2) {
             return Err(Error::Invalid("Truncated UTF-16 XML"));
         }
@@ -55,16 +55,13 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<String> {
                 }
             })
             .collect();
-        return String::from_utf16(&units).map_err(|_| Error::Invalid("Invalid UTF-16 XML"));
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| Error::Invalid("Invalid UTF-8 XML"))
-}
-
-pub(crate) fn parse(bytes: Vec<u8>) -> Result<Node> {
-    let text = decode(&bytes)?;
+        String::from_utf16(&units).map_err(|_| Error::Invalid("Invalid UTF-16 XML"))?
+    } else {
+        String::from_utf8(bytes).map_err(|_| Error::Invalid("Invalid UTF-8 XML"))?
+    };
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
-        nodes_limit: limits::current().max_xml_nodes.min(u32::MAX as usize) as u32,
+        nodes_limit: 60_000,
     };
     let doc = roxmltree::Document::parse_with_options(&text, options)?;
     owned(doc.root_element(), 0)
@@ -93,14 +90,11 @@ fn owned(node: roxmltree::Node<'_, '_>, depth: usize) -> Result<Node> {
             text.push_str(child.text().unwrap_or_default());
         }
     }
-    let range = node.range();
     Ok(Node {
         name: node.tag_name().name().to_owned(),
         attrs,
         children,
         text,
-        start: range.start,
-        end: range.end,
     })
 }
 

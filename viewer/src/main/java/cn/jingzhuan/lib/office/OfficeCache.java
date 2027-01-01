@@ -115,11 +115,7 @@ public final class OfficeCache {
             String lower = trimmed.toLowerCase(Locale.ROOT);
             if (lower.endsWith(".csv")) return ".csv";
             if (lower.endsWith(".tsv")) return ".tsv";
-            if (lower.endsWith(".docx") || lower.endsWith(".pptx") || lower.endsWith(".xlsx")
-                || lower.endsWith(".doc") || lower.endsWith(".ppt") || lower.endsWith(".xls")) {
-                // 旧版二进制格式（OLE2 复合文件）与 OOXML 一样按内容解析，扩展名只用于挑选临时后缀
-                return ".tmp";
-            }
+            if (lower.endsWith(".docx") || lower.endsWith(".pptx") || lower.endsWith(".xlsx")) return ".tmp";
         }
         if (mimeType != null) {
             int semicolon = mimeType.indexOf(';');

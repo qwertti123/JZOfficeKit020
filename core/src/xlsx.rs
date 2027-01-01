@@ -1,38 +1,48 @@
+#[cfg(feature = "xlsx")]
 mod appearance;
+#[cfg(feature = "xlsx")]
 mod cells;
+#[cfg(feature = "xlsx")]
 mod colors;
+#[cfg(feature = "xlsx")]
+mod conditional;
+#[cfg(feature = "xlsx")]
 mod coordinates;
+#[cfg_attr(not(feature = "xlsx"), allow(dead_code))]
 mod dates;
+#[cfg(feature = "xlsx")]
 mod drawing;
 mod format;
+#[cfg(feature = "xlsx")]
 mod styles;
+#[cfg(feature = "xlsx")]
 mod worksheet;
 
+#[cfg(feature = "charts")]
 pub(crate) use format::display as format_value;
 
-use crate::limits;
+#[cfg(feature = "xlsx")]
 use crate::model::{Document, Kind};
+#[cfg(feature = "xlsx")]
 use crate::xml::Node;
+#[cfg(feature = "xlsx")]
 use crate::{Error, Package, Result};
-use styles::Style;
+#[cfg(feature = "xlsx")]
+use styles::{Dxf, Style};
 
+// 工作表行列上限已收敛到 ParseLimits（默认 10,000 行 / 256 列），见 core::limits。
+#[cfg(feature = "xlsx")]
+const MAX_STYLES: usize = 2_048;
+#[cfg(feature = "xlsx")]
+pub(crate) const MAX_SHEETS: usize = 32;
+#[cfg(feature = "xlsx")]
+const MAX_CELLS: usize = 50_000;
+#[cfg(feature = "xlsx")]
+const MAX_TEXT: usize = 8 * 1024 * 1024;
+#[cfg(feature = "xlsx")]
 const MAX_PATH_COMMANDS: usize = 100_000;
 
-/// 工作表最大行号（0-based 上限由档案决定）
-pub(crate) fn max_rows() -> u32 {
-    limits::current().max_rows
-}
-
-/// 工作表最大列号
-pub(crate) fn max_columns() -> u32 {
-    limits::current().max_columns
-}
-
-/// 全工作簿工作表数量上限
-pub(crate) fn max_sheets() -> usize {
-    limits::current().max_sheets
-}
-
+#[cfg(feature = "xlsx")]
 #[derive(Default)]
 struct Budget {
     cells: usize,
@@ -42,11 +52,12 @@ struct Budget {
     path_commands: usize,
 }
 
+#[cfg(feature = "xlsx")]
 impl Budget {
     fn text_bytes(&mut self, bytes: usize) -> Result<()> {
         self.text += bytes;
-        if self.text > limits::current().max_text_bytes {
-            return Err(Error::Limit("XLSX text exceeds the text budget"));
+        if self.text > MAX_TEXT {
+            return Err(Error::Limit("XLSX text exceeds 8 MiB"));
         }
         Ok(())
     }
@@ -57,8 +68,8 @@ impl Budget {
 
     fn elements(&mut self, count: usize) -> Result<()> {
         self.elements += count;
-        if self.elements > limits::current().max_sheet_elements {
-            return Err(Error::Limit("XLSX exceeds the drawing element budget"));
+        if self.elements > 5000 {
+            return Err(Error::Limit("XLSX exceeds 5000 drawing elements"));
         }
         Ok(())
     }
@@ -74,21 +85,26 @@ impl Budget {
 
     fn cell(&mut self) -> Result<()> {
         self.cells += 1;
-        if self.cells > limits::current().max_cells {
-            return Err(Error::Limit("XLSX exceeds the cell budget"));
+        if self.cells > MAX_CELLS {
+            return Err(Error::Limit("XLSX exceeds 50000 stored cells"));
         }
         Ok(())
     }
 }
 
+#[cfg(feature = "xlsx")]
 struct Workbook {
     styles: Vec<Style>,
+    /// 条件格式差分格式表，求值套用批次（A5）读取
+    #[allow(dead_code)]
+    dxfs: Vec<Dxf>,
     strings: Vec<String>,
     date1904: bool,
     theme: crate::pptx::colors::Theme,
     budget: Budget,
 }
 
+#[cfg(feature = "xlsx")]
 pub(crate) fn parse(package: &mut Package, part: &str, scope: crate::Scope) -> Result<Document> {
     let root = package.xml(part)?;
     let mut document = Document::new(Kind::XLSX);
@@ -96,16 +112,25 @@ pub(crate) fn parse(package: &mut Package, part: &str, scope: crate::Scope) -> R
         .child("sheets")
         .ok_or(Error::Invalid("Missing XLSX sheets"))?;
     // 首屏只解析首个可见表、其余仅保留名称，总表数超限不拦截封面。
-    if scope == crate::Scope::Full && sheet_nodes.named("sheet").count() > max_sheets() {
-        return Err(Error::Limit("XLSX exceeds the sheet budget"));
+    if scope == crate::Scope::Full && sheet_nodes.named("sheet").count() > MAX_SHEETS {
+        return Err(Error::Limit("XLSX exceeds 32 sheets"));
     }
     let theme = related_xml(package, part, "theme")?;
     let style_root = related_xml(package, part, "styles")?;
-    let styles = styles::parse(style_root.as_ref(), theme.as_ref(), &mut document)?;
+    let (styles, dxfs) = styles::parse(style_root.as_ref(), theme.as_ref(), &mut document)?;
+    // 条件格式的颜色（主题色/索引色）与单元格样式共用同一套颜色解析上下文
+    let colors = colors::Colors::new(
+        theme.as_ref(),
+        style_root
+            .as_ref()
+            .and_then(|root| root.child("colors"))
+            .and_then(|colors| colors.child("indexedColors")),
+    )?;
     document.cell_styles = styles.iter().map(|style| style.cell.clone()).collect();
     let chart_theme = crate::pptx::colors::Theme::from_node(theme.as_ref(), &mut document);
     let mut workbook = Workbook {
         styles,
+        dxfs,
         strings: Vec::new(),
         date1904: root
             .child("workbookPr")
@@ -118,8 +143,8 @@ pub(crate) fn parse(package: &mut Package, part: &str, scope: crate::Scope) -> R
             return Err(Error::Invalid("Invalid shared strings part"));
         }
         for node in strings.named("si") {
-            if workbook.strings.len() >= limits::current().max_shared_strings {
-                return Err(Error::Limit("XLSX exceeds the shared string budget"));
+            if workbook.strings.len() >= MAX_CELLS {
+                return Err(Error::Limit("XLSX exceeds 50000 shared strings"));
             }
             let text = rich_text(node);
             workbook.budget.text(&text)?;
@@ -181,8 +206,15 @@ pub(crate) fn parse(package: &mut Package, part: &str, scope: crate::Scope) -> R
             document.warn("Non-worksheet sheets are not supported");
             continue;
         }
-        let mut parsed =
-            worksheet::parse(package, target, &node, name, &mut workbook, &mut document)?;
+        let mut parsed = worksheet::parse(
+            package,
+            target,
+            &node,
+            name,
+            &mut workbook,
+            &colors,
+            &mut document,
+        )?;
         parsed.geometry = Some(crate::spreadsheet::SheetGeometry::compute(&parsed));
         document.sheets.push(parsed);
         parsed_sheets += 1;
@@ -195,6 +227,7 @@ pub(crate) fn parse(package: &mut Package, part: &str, scope: crate::Scope) -> R
     Ok(document)
 }
 
+#[cfg(feature = "xlsx")]
 fn related_xml(package: &mut Package, source: &str, kind: &str) -> Result<Option<Node>> {
     match package.related_by_type(source, kind)? {
         Some(part) => package.xml(&part).map(Some),
@@ -202,6 +235,7 @@ fn related_xml(package: &mut Package, source: &str, kind: &str) -> Result<Option
     }
 }
 
+#[cfg(feature = "xlsx")]
 fn boolean(value: &str, fallback: bool) -> Result<bool> {
     match value {
         "" => Ok(fallback),
@@ -211,6 +245,7 @@ fn boolean(value: &str, fallback: bool) -> Result<bool> {
     }
 }
 
+#[cfg(feature = "xlsx")]
 fn unsigned(value: &str) -> Result<u32> {
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Error::Invalid("Invalid XLSX integer"));
@@ -220,6 +255,7 @@ fn unsigned(value: &str) -> Result<u32> {
         .map_err(|_| Error::Invalid("Invalid XLSX integer"))
 }
 
+#[cfg(feature = "xlsx")]
 fn dimension(value: &str, fallback: f32, maximum: f32) -> Result<f32> {
     if value.is_empty() {
         return Ok(fallback);
@@ -233,6 +269,7 @@ fn dimension(value: &str, fallback: f32, maximum: f32) -> Result<f32> {
     Ok(value)
 }
 
+#[cfg(feature = "xlsx")]
 fn rich_text(node: &Node) -> String {
     let mut result = String::new();
     for child in &node.children {

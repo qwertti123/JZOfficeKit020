@@ -27,7 +27,7 @@ Cargo workspace 成员：`core`、`viewer/native`、`viewer-ohos/native`、`view
 - **核心层平台无关**：`core` 不得依赖任何平台 API；坐标、尺寸、字号统一使用 `point`。图片以 ZIP 包内路径引用，不将图片字节放入 JSON 模型。
 - **单次解析与跨语言协议**：
   - 每份文档只调用一次 `jz_office_core::parse_path_to_json`，输出带 `schemaVersion` 的 JSON 模型；滚动、缩放等高频交互严禁再次跨越 JNI/NAPI。
-  - 模型版本：`core/src/model.rs` 中的 `SCHEMA_VERSION`（当前为 `9`）必须与 Android `DocumentDecoder.java` 及鸿蒙 `NativeCore.ets` / `OfficeModel.ets` 的校验值严格同步。新增能力只允许追加**可选字段**（如 `Paragraph.source`、`Document.sourceParts`）并保持 `skip_serializing_if`，避免强行升版本影响未改造的平台。
+  - 模型版本：`core/src/model.rs` 中的 `SCHEMA_VERSION`（当前为 `9`）必须与 Android `DocumentDecoder.java` 及鸿蒙 `NativeCore.ets` / `OfficeModel.ets` 的校验值严格同步。
 - **几何与排版分工**：
   - Rust 预计算 PPTX 元素的完整绘制变换矩阵（平移、旋转、翻转）、线性渐变端点及背景渐变逆矩阵、图片裁剪矩形、表格列宽归一化及超长单元格截断（4096 UTF-16 码元）。
   - 平台层负责结合系统字体完成最终文本测量、折行与 Canvas/组件绘制。
@@ -37,8 +37,7 @@ Cargo workspace 成员：`core`、`viewer/native`、`viewer-ohos/native`、`view
 - **体积与依赖红线**：
   - 不内置字体、不引入第三方重型网络库或渲染引擎；`viewer` 不声明网络权限。
   - Android 核心 AAR 与鸿蒙 HAR（仅保留 64 位架构 `arm64-v8a` / `x86_64`，排除 native 编译缓存与重复归档）目标体积均控制在 1 MB 左右。
-  - 旧版 `.doc/.ppt/.xls` 由 `core/src/legacy/` 自研解析器提供**只读预览**；段落文字编辑接口已从 Android 层移除（`core/src/edit.rs` 保留但不再对外暴露）；加密文档与宏仍不支持。
-  - 规模上限不再写死在各模块里，统一走 `core/src/limits.rs` 的 `Profile`（`Standard` / `Large` / `Extreme`）与 Android `OfficeLimits`；两端必须同档，数值见 `docs/LIMITS.md`。
+  - 不支持旧版 `.doc/.ppt/.xls`、加密文档、宏和编辑功能，不要扩展这些范围。
 
 ## 3. 代码规范
 

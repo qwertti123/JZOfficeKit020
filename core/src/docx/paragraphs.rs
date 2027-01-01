@@ -1,5 +1,7 @@
-use super::{alternate, format, notes::NoteKind, skipped, text_budget, Parser};
-use crate::model::{Element, ElementType, Paragraph, Run, VertAlign, WrapMode};
+use super::{alternate, format, notes::NoteKind, skipped, Parser, MAX_TEXT};
+use crate::model::{
+    AnchorHRelative, AnchorVRelative, Element, ElementType, Paragraph, Run, VertAlign, WrapMode,
+};
 use crate::xml::Node;
 use crate::{Error, Result};
 
@@ -75,20 +77,6 @@ impl Parser<'_> {
         }
         self.text_bytes = flow.text_bytes;
         self.last_outline_level = outline_level;
-        if let Some(part) = self.source_part {
-            let span = crate::model::SourceSpan {
-                part,
-                start: u32::try_from(node.start).unwrap_or(0),
-                end: u32::try_from(node.end).unwrap_or(0),
-            };
-            for element in &mut flow.elements {
-                for paragraph in &mut element.paragraphs {
-                    if paragraph.source.is_none() {
-                        paragraph.source = Some(span);
-                    }
-                }
-            }
-        }
         Ok(flow.elements)
     }
 
@@ -283,6 +271,10 @@ impl Parser<'_> {
     }
 }
 
+fn utf16_len(text: &str) -> u32 {
+    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
+}
+
 struct Flow {
     template: Paragraph,
     current: Paragraph,
@@ -327,8 +319,8 @@ impl Flow {
 
     fn text(&mut self, run: Run) -> Result<()> {
         self.text_bytes += run.text.len();
-        if self.text_bytes > text_budget() {
-            return Err(Error::Limit("DOCX text exceeds the text budget"));
+        if self.text_bytes > MAX_TEXT {
+            return Err(Error::Limit("DOCX text exceeds 8 MiB"));
         }
         if self.saw_inline_drawing && !run.text.trim().is_empty() {
             self.split_inline_drawing = true;
@@ -360,6 +352,15 @@ impl Flow {
         if image.wrap_mode != WrapMode::Inline {
             if self.elements.len() + self.floating.len() >= self.limit {
                 return Err(Error::Limit(self.limit_message));
+            }
+            if image.anchor_h_relative == AnchorHRelative::Character
+                || image.anchor_v_relative == AnchorVRelative::Line
+            {
+                let mut offset = utf16_len(&self.current.bullet);
+                for run in &self.current.runs {
+                    offset = offset.saturating_add(utf16_len(&run.text));
+                }
+                image.anchor_char_offset = Some(offset);
             }
             self.floating.push(image);
             return Ok(());
@@ -450,37 +451,34 @@ mod tests {
 
     #[test]
     fn docx_flow_rejects_exceeding_text_limit() {
-        // 标准档案的文本预算是 8 MiB；大文件档案默认放宽到 512 MiB
-        crate::limits::with_profile(crate::limits::Profile::Standard, || {
-            let mut flow = Flow {
-                template: Paragraph::default(),
-                current: Paragraph::default(),
-                elements: Vec::new(),
-                floating: Vec::new(),
-                saw_inline_drawing: false,
-                split_inline_drawing: false,
-                width: 500.0,
-                in_cell: false,
-                limit: 5000,
-                limit_message: "DOCX exceeds the document block budget",
-                text_bytes: 0,
-                pending_page_break: false,
-            };
-            let chunk = "a".repeat(1024 * 1024);
-            let mut result = Ok(());
-            for _ in 0..9 {
-                result = flow.text(Run {
-                    text: chunk.clone(),
-                    ..Run::default()
-                });
-                if result.is_err() {
-                    break;
-                }
+        let mut flow = Flow {
+            template: Paragraph::default(),
+            current: Paragraph::default(),
+            elements: Vec::new(),
+            floating: Vec::new(),
+            saw_inline_drawing: false,
+            split_inline_drawing: false,
+            width: 500.0,
+            in_cell: false,
+            limit: 5000,
+            limit_message: "DOCX exceeds 5000 flow blocks",
+            text_bytes: 0,
+            pending_page_break: false,
+        };
+        let chunk = "a".repeat(1024 * 1024);
+        let mut result = Ok(());
+        for _ in 0..9 {
+            result = flow.text(Run {
+                text: chunk.clone(),
+                ..Run::default()
+            });
+            if result.is_err() {
+                break;
             }
-            assert!(matches!(
-                result,
-                Err(Error::Limit("DOCX text exceeds the text budget"))
-            ));
-        });
+        }
+        assert!(matches!(
+            result,
+            Err(Error::Limit("DOCX text exceeds 8 MiB"))
+        ));
     }
 }

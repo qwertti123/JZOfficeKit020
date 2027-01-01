@@ -155,7 +155,7 @@ public final class DocumentTextLayout: @unchecked Sendable {
         switch document.kind {
         case .docx:
             let plan = CGElementDrawer.layoutDocxBlocks(in: document)
-            for placement in plan.placements {
+            for (placementIdx, placement) in plan.placements.enumerated() {
                 var positioned = placement.element
                 positioned.x = 0
                 positioned.y = 0
@@ -178,7 +178,13 @@ public final class DocumentTextLayout: @unchecked Sendable {
                 positioned.transform = [combined.a, combined.b, combined.c, combined.d, combined.tx, combined.ty]
 
                 if positioned.type == .table && !positioned.rows.isEmpty {
-                    let tableBlocks = buildTableBlocks(element: positioned, baseIndex: blockIdx)
+                    let slices = plan.tableSlicesByPlacement[placementIdx]
+                    let tableBlocks = buildTableBlocks(
+                        element: positioned,
+                        baseIndex: blockIdx,
+                        tableOriginY: placement.frame.minY,
+                        tableSlices: slices
+                    )
                     blocks.append(contentsOf: tableBlocks)
                     blockIdx += tableBlocks.count
                 } else if !positioned.paragraphs.isEmpty {
@@ -254,6 +260,7 @@ public final class DocumentTextLayout: @unchecked Sendable {
             let before: CGFloat
             let after: CGFloat
             let isLast: Bool
+            let endsWithExplicitBreak: Bool
             let localCharRange: NSRange
             let paraBaseOffset: Int
         }
@@ -287,6 +294,7 @@ public final class DocumentTextLayout: @unchecked Sendable {
             let defaultSize = para.runs.first?.size ?? 12
             let estLineH = CGElementDrawer.computeLineHeight(para: para, naturalHeight: max(10, defaultSize * 1.2))
             let totalLen = attrString.length
+            let nsText = attrString.string as NSString
             guard totalLen > 0 else {
                 let h = CGElementDrawer.computeLineHeight(para: para, naturalHeight: defaultSize * 1.2)
                 flowY += h + paraAfter
@@ -311,18 +319,79 @@ public final class DocumentTextLayout: @unchecked Sendable {
                     obstacles: obstacles
                 )
                 let limitW = wrap ? Double(max(min(availW, 8), availW - leftInd - rightInd)) : 1_000_000.0
-                let count = max(1, CTTypesetterSuggestLineBreak(typesetter, startIdx, limitW))
+
+                // 与 CGElementDrawer.layoutParagraphs 相同的显式换行切分：
+                // 断行不得跨越 '\n'（源自 `<w:br/>`），保证选区几何与渲染逐行一致。
+                let breakPos = nsText.range(
+                    of: "\n",
+                    range: NSRange(location: startIdx, length: totalLen - startIdx)
+                ).location
+                let segmentEnd = breakPos == NSNotFound ? totalLen : breakPos
+                let isFirst = startIdx == 0
+
+                if segmentEnd == startIdx {
+                    // 空行段（连续 '\n'、段首或段尾 '\n'）：以 '\n' 位置的字体度量生成空行
+                    let attrs = attrString.attributes(at: startIdx, effectiveRange: nil)
+                    let spaceLine = CTLineCreateWithAttributedString(
+                        NSAttributedString(string: " ", attributes: attrs)
+                    )
+                    var a: CGFloat = 0
+                    var d: CGFloat = 0
+                    var l: CGFloat = 0
+                    _ = CTLineGetTypographicBounds(spaceLine, &a, &d, &l)
+                    var extent = a + d
+                    if let font = attrs[.font] as? NSFont {
+                        extent = max(extent, font.ascender - font.descender)
+                    }
+                    let h = CGElementDrawer.computeLineHeight(
+                        para: para,
+                        naturalHeight: max(10, max(a + d + max(0, l), extent))
+                    )
+                    let isLast = (startIdx + 1) >= totalLen
+                    rawLines.append(ParaLineData(
+                        ctLine: spaceLine,
+                        width: 0,
+                        ascent: a,
+                        descent: d,
+                        height: h,
+                        alignment: para.alignment,
+                        leftIndent: leftInd,
+                        rightIndent: rightInd,
+                        before: isFirst ? paraBefore : 0,
+                        after: isLast ? paraAfter : 0,
+                        isLast: isLast,
+                        endsWithExplicitBreak: true,
+                        localCharRange: NSRange(location: startIdx, length: 1),
+                        paraBaseOffset: paraBaseOffset
+                    ))
+                    flowY += h
+                    startIdx += 1
+                    lineIndex += 1
+                    continue
+                }
+
+                var count = max(1, CTTypesetterSuggestLineBreak(typesetter, startIdx, limitW))
+                if startIdx + count > segmentEnd {
+                    count = segmentEnd - startIdx
+                }
                 let ctLine = CTTypesetterCreateLine(typesetter, CFRange(location: startIdx, length: count))
 
                 var ascent: CGFloat = 0
                 var descent: CGFloat = 0
                 var leading: CGFloat = 0
                 let w = CGFloat(CTLineGetTypographicBounds(ctLine, &ascent, &descent, &leading))
-                let natural = max(10, ascent + descent + max(0, leading))
+                var extent = ascent + descent
+                attrString.enumerateAttribute(.font, in: NSRange(location: startIdx, length: count)) { value, _, _ in
+                    if let font = value as? NSFont {
+                        extent = max(extent, font.ascender - font.descender)
+                    }
+                }
+                let natural = max(10, max(ascent + descent + max(0, leading), extent))
                 let lineH = CGElementDrawer.computeLineHeight(para: para, naturalHeight: natural)
 
-                let isFirst = startIdx == 0
-                let isLast = (startIdx + count) >= totalLen
+                let endsWithBreak = (startIdx + count == segmentEnd) && segmentEnd < totalLen
+                let rangeLen = count + (endsWithBreak ? 1 : 0)
+                let isLast = (startIdx + rangeLen) >= totalLen
 
                 rawLines.append(ParaLineData(
                     ctLine: ctLine,
@@ -336,12 +405,13 @@ public final class DocumentTextLayout: @unchecked Sendable {
                     before: isFirst ? paraBefore : 0,
                     after: isLast ? paraAfter : 0,
                     isLast: isLast,
-                    localCharRange: NSRange(location: startIdx, length: count),
+                    endsWithExplicitBreak: endsWithBreak,
+                    localCharRange: NSRange(location: startIdx, length: rangeLen),
                     paraBaseOffset: paraBaseOffset
                 ))
 
                 flowY += lineH
-                startIdx += count
+                startIdx += rangeLen
                 lineIndex += 1
             }
 
@@ -381,7 +451,7 @@ public final class DocumentTextLayout: @unchecked Sendable {
 
             let effectiveLine: CTLine
             let effectiveWidth: CGFloat
-            if raw.alignment == 3 && !raw.isLast, let justified = CTLineCreateJustifiedLine(raw.ctLine, 1.0, Double(lineAvailW)) {
+            if raw.alignment == 3 && !raw.isLast && !raw.endsWithExplicitBreak, let justified = CTLineCreateJustifiedLine(raw.ctLine, 1.0, Double(lineAvailW)) {
                 effectiveLine = justified
                 effectiveWidth = lineAvailW
             } else {
@@ -436,7 +506,9 @@ public final class DocumentTextLayout: @unchecked Sendable {
 
     private static func buildTableBlocks(
         element: OfficeElement,
-        baseIndex: Int
+        baseIndex: Int,
+        tableOriginY: CGFloat = 0,
+        tableSlices: [CGElementDrawer.DocxTableSlice]? = nil
     ) -> [TextBlockLayout] {
         let rows = element.rows
         let geom = CGElementDrawer.computeTableGeometry(element: element)
@@ -458,6 +530,12 @@ public final class DocumentTextLayout: @unchecked Sendable {
         }
 
         for (r, row) in rows.enumerated() {
+            let rowDeltaY: CGFloat
+            if let tableSlices, let slice = tableSlices.first(where: { $0.rowRange.contains(r) }) {
+                rowDeltaY = (slice.originY - tableOriginY) - rowTops[slice.rowRange.lowerBound]
+            } else {
+                rowDeltaY = 0
+            }
             for c in 0..<cols {
                 let m = CGElementDrawer.findMerge(element.merges, r: r, c: c)
                 if let m, (m.startRow != r || m.startColumn != c) {
@@ -465,8 +543,8 @@ public final class DocumentTextLayout: @unchecked Sendable {
                 }
                 let x1 = colX[c]
                 let x2 = m != nil ? colX[min(cols, m!.endColumn + 1)] : colX[c + 1]
-                let y1 = rowTops[r]
-                let y2 = m != nil ? rowTops[min(numRows, m!.endRow + 1)] : rowTops[r + 1]
+                let y1 = rowTops[r] + rowDeltaY
+                let y2 = (m != nil ? rowTops[min(numRows, m!.endRow + 1)] : rowTops[r + 1]) + rowDeltaY
                 let cellW = max(1, x2 - x1)
                 let cellH = max(1, y2 - y1)
                 let cellParas = c < row.count ? row[c] : []

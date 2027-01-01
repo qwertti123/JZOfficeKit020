@@ -1,37 +1,64 @@
+#![cfg_attr(
+    not(all(
+        feature = "docx",
+        feature = "xlsx",
+        feature = "pptx",
+        feature = "charts"
+    )),
+    allow(dead_code)
+)]
+
+#[cfg(all(feature = "pptx", feature = "charts"))]
 mod chart;
 pub(crate) mod colors;
+#[cfg(feature = "pptx")]
 mod diagram;
 pub(crate) mod drawing;
 pub(crate) mod geometry;
 mod gradient;
+#[cfg(any(feature = "pptx", feature = "xlsx"))]
 mod inheritance;
+#[cfg(any(feature = "pptx", feature = "xlsx"))]
 mod numbering;
 pub(crate) mod parts;
+#[cfg(any(feature = "pptx", feature = "docx", feature = "xlsx"))]
 mod path;
+#[cfg(any(feature = "pptx", feature = "docx", feature = "xlsx"))]
 mod preset_geometry;
+#[cfg(any(feature = "pptx", feature = "xlsx"))]
 pub(crate) mod render;
+#[cfg(any(feature = "pptx", feature = "docx", feature = "xlsx"))]
 mod round_rect;
+#[cfg(any(feature = "pptx", feature = "docx", feature = "xlsx"))]
 pub(crate) mod styles;
+#[cfg(feature = "pptx")]
 mod table;
+#[cfg(feature = "pptx")]
 mod table_style;
+#[cfg(any(feature = "pptx", feature = "xlsx"))]
 pub(crate) mod text;
 mod text_fill;
 pub(crate) mod text_style;
 pub(crate) mod transform;
+#[cfg(any(feature = "pptx", feature = "xlsx"))]
 mod unsupported;
 
+#[cfg(feature = "pptx")]
 use crate::model::{Document, Kind, Page};
 use crate::xml::Node;
+#[cfg(feature = "pptx")]
 use crate::{Error, Package, Result};
+#[cfg(feature = "pptx")]
 use colors::Theme;
+#[cfg(feature = "pptx")]
 use parts::{Cache, Part};
+#[cfg(feature = "pptx")]
 use render::Render;
 
-/// 幻灯片数量上限由限额档案决定（标准 100，大文件 2000，极限 10000）
-pub(crate) fn max_slides() -> usize {
-    crate::limits::current().max_slides
-}
+#[cfg(feature = "pptx")]
+pub(crate) const MAX_SLIDES: usize = 100;
 
+#[cfg(feature = "pptx")]
 #[derive(Default)]
 struct Budget {
     objects: usize,
@@ -39,6 +66,7 @@ struct Budget {
     path_commands: usize,
 }
 
+#[cfg(feature = "pptx")]
 impl Budget {
     fn object(&mut self) -> Result<()> {
         if self.objects >= 5000 {
@@ -57,6 +85,7 @@ impl Budget {
     }
 }
 
+#[cfg(feature = "pptx")]
 pub(crate) fn parse(pkg: &mut Package, main_part: &str, scope: crate::Scope) -> Result<Document> {
     let presentation = Part::read(pkg, main_part)?;
     if presentation.root.name != "presentation" {
@@ -83,8 +112,8 @@ pub(crate) fn parse(pkg: &mut Package, main_part: &str, scope: crate::Scope) -> 
         return Err(Error::Invalid("PPTX has no slides"));
     }
     // 首屏只渲染第一页，总页数超限不拦截封面；完整解析仍受 100 页上限约束。
-    if scope == crate::Scope::Full && count > max_slides() {
-        return Err(Error::Limit("PPTX exceeds the slide budget"));
+    if scope == crate::Scope::Full && count > MAX_SLIDES {
+        return Err(Error::Limit("PPTX exceeds 100 slides"));
     }
     let mut cache = Cache::default();
     let default_theme = cache.related(pkg, Some(&presentation), "theme")?;
@@ -168,6 +197,7 @@ pub(crate) fn parse(pkg: &mut Package, main_part: &str, scope: crate::Scope) -> 
     Ok(doc)
 }
 
+#[cfg(feature = "pptx")]
 pub(crate) fn slide_dimension(value: &str) -> Result<f32> {
     geometry::points(value)
         .filter(|v| *v > 0.0 && *v <= 14400.0)

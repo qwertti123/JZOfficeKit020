@@ -6,41 +6,14 @@ import java.util.Arrays;
 import java.util.List;
 
 final class DocumentDecoder {
-    /** 页眉/页脚块数、大纲条目、浮动元素等上限统一取自限额档案，与 core 同一档案对齐 */
-    private static int maxSectionBlocks() {
-        return OfficeLimits.maxSectionBlocks();
-    }
-
-    private static int maxOutlineItems() {
-        return OfficeLimits.maxOutlineItems();
-    }
-
-    private static int maxSheetElements() {
-        return OfficeLimits.maxSheetElements();
-    }
-
-    /** 工作表数量上限与 core 同一档案；历史上写死 32 会让多表工作簿在解码阶段被拒 */
-    private static int maxSheets() {
-        return OfficeLimits.maxSheets();
-    }
-
-    /** XLSX 样式表条目上限与 core 同一档案（真实工作簿经常超过 2048 个样式） */
-    private static int maxCellStyles() {
-        return OfficeLimits.maxCellStyles();
-    }
+    /** 单个页眉/页脚部件的块数量上限，须与 core 的 MAX_SECTION_BLOCKS 保持一致 */
+    private static final int MAX_SECTION_BLOCKS = 500;
+    /** DOCX 大纲目录最大条目数，须与 core 的 MAX_OUTLINE_ITEMS 保持一致 */
+    private static final int MAX_OUTLINE_ITEMS = 500;
+    /** 工作簿内所有工作表共享的浮动元素预算，须与 core 的 5000 元素上限一致 */
+    private static final int MAX_SHEET_ELEMENTS = 5000;
     /** 基本类型数组解码的初始容量，避免大数组场景的装箱分配 */
     private static final int GROWTH_INITIAL = 64;
-
-    /** 把底层异常压成一行可读原因：真机反馈里只看到一句通用错误时无法定位 */
-    static String describe(Throwable error) {
-        Throwable root = error;
-        while (root.getCause() != null && root.getCause() != root) root = root.getCause();
-        String message = root.getMessage();
-        if (message == null || message.isEmpty()) message = root.getClass().getSimpleName();
-        String detail = root.getClass().getSimpleName() + ": " + message;
-        String own = error == root ? null : error.getMessage();
-        return own == null || own.isEmpty() ? detail : own + " / " + detail;
-    }
 
     static OfficeDocument decode(String json) throws IOException {
         if (json == null) throw new IOException("Invalid core display model");
@@ -93,7 +66,7 @@ final class DocumentDecoder {
                     case "cellStyles":
                         c.beginArray();
                         while (c.hasNext()) {
-                            if (document.cellStyles.size() >= maxCellStyles()) throw new IllegalArgumentException("Too many cell styles");
+                            if (document.cellStyles.size() >= 2048) throw new IllegalArgumentException("Too many cell styles");
                             document.cellStyles.add(cellStyle(c));
                         }
                         c.endArray();
@@ -102,7 +75,7 @@ final class DocumentDecoder {
                     case "sheets":
                         c.beginArray();
                         while (c.hasNext()) {
-                            if (rawSheets.size() >= maxSheets()) throw new IllegalArgumentException("Too many sheets");
+                            if (rawSheets.size() >= 32) throw new IllegalArgumentException("Too many sheets");
                             rawSheets.add(rawSheet(c, sheetElementCount));
                         }
                         c.endArray();
@@ -111,7 +84,7 @@ final class DocumentDecoder {
                     case "headerBlocks":
                         c.beginArray();
                         while (c.hasNext()) {
-                            if (document.headerBlocks.size() >= maxSectionBlocks()) throw new IllegalArgumentException("Too many header blocks");
+                            if (document.headerBlocks.size() >= MAX_SECTION_BLOCKS) throw new IllegalArgumentException("Too many header blocks");
                             document.headerBlocks.add(element(c));
                         }
                         c.endArray();
@@ -119,7 +92,7 @@ final class DocumentDecoder {
                     case "footerBlocks":
                         c.beginArray();
                         while (c.hasNext()) {
-                            if (document.footerBlocks.size() >= maxSectionBlocks()) throw new IllegalArgumentException("Too many footer blocks");
+                            if (document.footerBlocks.size() >= MAX_SECTION_BLOCKS) throw new IllegalArgumentException("Too many footer blocks");
                             document.footerBlocks.add(element(c));
                         }
                         c.endArray();
@@ -142,18 +115,10 @@ final class DocumentDecoder {
                     case "marginRight":
                         document.marginRight = (float) c.nextDouble();
                         break;
-                    case "sourceParts":
-                        c.beginArray();
-                        while (c.hasNext()) {
-                            if (document.sourceParts.size() >= 64) throw new IllegalArgumentException("Too many source parts");
-                            document.sourceParts.add(c.nextString());
-                        }
-                        c.endArray();
-                        break;
                     case "outline":
                         c.beginArray();
                         while (c.hasNext()) {
-                            if (document.outline.size() >= maxOutlineItems()) throw new IllegalArgumentException("Too many outline items");
+                            if (document.outline.size() >= MAX_OUTLINE_ITEMS) throw new IllegalArgumentException("Too many outline items");
                             document.outline.add(outlineItem(c));
                         }
                         c.endArray();
@@ -179,9 +144,9 @@ final class DocumentDecoder {
                 SpreadsheetDocument.Sheet sheet = validateSheet(rawSheets.get(i), styleCount);
                 cellCount += sheet.cells.size();
                 mergeCount += sheet.merges.size();
-                if (cellCount > OfficeLimits.maxCells() || mergeCount > OfficeLimits.maxMerges()) throw new IllegalArgumentException("Spreadsheet model exceeds limits");
+                if (cellCount > 50000 || mergeCount > 1000) throw new IllegalArgumentException("Spreadsheet model exceeds limits");
                 for (SpreadsheetDocument.Cell cell : sheet.cells) {
-                    if (cell.text.length() > OfficeLimits.maxCellPreview()) {
+                    if (cell.text.length() > SpreadsheetDocument.Cell.MAX_PREVIEW_LENGTH) {
                         document.warn("Long spreadsheet cell text is truncated in the preview");
                         break;
                     }
@@ -192,7 +157,7 @@ final class DocumentDecoder {
         } catch (IOException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw new IOException("Invalid core display model: " + describe(e), e);
+            throw new IOException("Invalid core display model", e);
         }
     }
 
@@ -210,7 +175,7 @@ final class DocumentDecoder {
             c.requireEnd();
             return matches;
         } catch (RuntimeException e) {
-            throw new IOException("Invalid core search result: " + describe(e), e);
+            throw new IOException("Invalid core search result", e);
         }
     }
 
@@ -382,17 +347,14 @@ final class DocumentDecoder {
         while (c.hasNext()) {
             switch (c.nextName()) {
                 case "name": sheet.name = c.nextString(); raw.hasName = true; break;
-                // 行/列数组长度 = 最大索引 + 1（下标 0 是默认值），上限跟随限额档案：
-                // 历史上写死 10000 行 / 256 列，1800 行 5 列但带 `<col max="16384">`
-                // 这类真实工作簿会在解码阶段被判「Invalid sheet dimensions」。
-                case "rowHeights": sheet.rowHeights = dimensions(c, OfficeLimits.maxRows() + 1); raw.hasRows = true; break;
-                case "columnWidths": sheet.columnWidths = dimensions(c, OfficeLimits.maxColumns() + 1); raw.hasCols = true; break;
+                case "rowHeights": sheet.rowHeights = dimensions(c, 10000); raw.hasRows = true; break;
+                case "columnWidths": sheet.columnWidths = dimensions(c, 256); raw.hasCols = true; break;
                 case "frozenRows": sheet.frozenRows = nonNegativeInt(c.nextDouble(), "frozenRows"); break;
                 case "frozenColumns": sheet.frozenColumns = nonNegativeInt(c.nextDouble(), "frozenColumns"); break;
                 case "cells":
                     c.beginArray();
                     while (c.hasNext()) {
-                        if (sheet.cells.size() >= OfficeLimits.maxCells()) throw new IllegalArgumentException("Too many cells");
+                        if (sheet.cells.size() >= 50000) throw new IllegalArgumentException("Too many cells");
                         sheet.cells.add(rawCell(c));
                     }
                     c.endArray();
@@ -401,7 +363,7 @@ final class DocumentDecoder {
                 case "merges":
                     c.beginArray();
                     while (c.hasNext()) {
-                        if (sheet.merges.size() >= OfficeLimits.maxMerges()) throw new IllegalArgumentException("Too many merged cells");
+                        if (sheet.merges.size() >= 1000) throw new IllegalArgumentException("Too many merged cells");
                         sheet.merges.add(rawMerge(c));
                     }
                     c.endArray();
@@ -410,7 +372,7 @@ final class DocumentDecoder {
                 case "elements":
                     c.beginArray();
                     while (c.hasNext()) {
-                        if (sheetElementCount[0] >= maxSheetElements()) {
+                        if (sheetElementCount[0] >= MAX_SHEET_ELEMENTS) {
                             throw new IllegalArgumentException("Too many spreadsheet drawing elements");
                         }
                         sheet.elements.add(element(c));
@@ -533,16 +495,16 @@ final class DocumentDecoder {
         c.beginObject();
         while (c.hasNext()) {
             switch (c.nextName()) {
-                case "columnOffsets": g.columnOffsets = floats(c, OfficeLimits.maxColumns() + 1); break;
-                case "rowOffsets": g.rowOffsets = floats(c, OfficeLimits.maxRows() + 1); break;
-                case "columnVisible": g.columnVisible = ints(c, OfficeLimits.maxColumns() + 1); break;
-                case "rowVisible": g.rowVisible = ints(c, OfficeLimits.maxRows() + 1); break;
-                case "rowStarts": g.rowStarts = ints(c, OfficeLimits.maxRows() + 1); break;
-                case "mergedCells": g.mergedCells = booleans(c, OfficeLimits.maxCells() + 1); break;
+                case "columnOffsets": g.columnOffsets = floats(c, 257); break;
+                case "rowOffsets": g.rowOffsets = floats(c, 10001); break;
+                case "columnVisible": g.columnVisible = ints(c, 256); break;
+                case "rowVisible": g.rowVisible = ints(c, 10000); break;
+                case "rowStarts": g.rowStarts = ints(c, 10001); break;
+                case "mergedCells": g.mergedCells = booleans(c, 50000); break;
                 case "mergeRects":
                     c.beginArray();
                     while (c.hasNext()) {
-                        if (g.mergeRects.size() >= OfficeLimits.maxMerges()) throw new IllegalArgumentException("Too many merge rects");
+                        if (g.mergeRects.size() >= 1000) throw new IllegalArgumentException("Too many merge rects");
                         SpreadsheetDocument.MergeRect r = new SpreadsheetDocument.MergeRect();
                         c.beginObject();
                         while (c.hasNext()) {
@@ -1210,26 +1172,6 @@ final class DocumentDecoder {
         return (float) value;
     }
 
-    /** 段落源区间：`{"part":0,"start":123,"end":456}` */
-    private static OfficeDocument.SourceSpan sourceSpan(Cursor c) {
-        int part = -1;
-        long start = -1, end = -1;
-        c.beginObject();
-        while (c.hasNext()) {
-            switch (c.nextName()) {
-                case "part": part = c.nextInt(); break;
-                case "start": start = c.nextLong(); break;
-                case "end": end = c.nextLong(); break;
-                default: c.skipValue(); break;
-            }
-        }
-        c.endObject();
-        if (part < 0 || part > 15 || start < 0 || end < start) {
-            throw new IllegalArgumentException("Invalid paragraph source span");
-        }
-        return new OfficeDocument.SourceSpan(part, (int) start, (int) end);
-    }
-
     private static List<OfficeDocument.Paragraph> paragraphs(Cursor c) {
         List<OfficeDocument.Paragraph> paragraphs = new ArrayList<>();
         c.beginArray();
@@ -1290,10 +1232,6 @@ final class DocumentDecoder {
                         while (c.hasNext()) p.runs.add(run(c));
                         c.endArray();
                         hasRuns = true;
-                        break;
-                    case "src":
-                        if (c.peekNull()) { c.nextNull(); break; }
-                        p.source = sourceSpan(c);
                         break;
                     default: c.skipValue(); break;
                 }

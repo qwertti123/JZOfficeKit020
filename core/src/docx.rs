@@ -9,7 +9,6 @@ mod styles;
 mod tables;
 pub(super) mod theme;
 
-use crate::limits;
 use crate::model::{Document, Element, ElementType, Kind, OutlineItem, WrapMode};
 use crate::xml::{self, Node};
 use crate::{Error, Package, Result};
@@ -18,51 +17,32 @@ use numbering::Numbering;
 use std::collections::HashMap;
 use styles::Styles;
 
+const MAX_BLOCKS: usize = 5000;
+/// 单个页眉/页脚部件的块数量上限，必须与 Android DocumentDecoder 的校验保持一致，
+/// 否则 core 解析成功但平台层解码会直接抛异常。
+const MAX_SECTION_BLOCKS: usize = 500;
+const MAX_CELLS: usize = 5000;
+// 表格行列上限已收敛到 ParseLimits（默认 500 行 / 32 列），见 core::limits。
 pub(crate) const MAX_COORDINATE: f32 = 1200.0;
 /// Word 默认页边距（点），用于未声明 sectPr/pgMar 的文档
 const DEFAULT_MARGIN: f32 = 72.0;
+pub(super) const MAX_TEXT: usize = 8 * 1024 * 1024;
 
-/// 当前解析目标的块数量上限及其超限提示。数量取自线程局部的限额档案，
-/// 因此同一份代码可以在「标准 / 大文件 / 极限」三档之间切换而不必改动解析逻辑。
+/// 当前解析目标的块数量上限及其超限提示
 #[derive(Clone, Copy)]
 struct BlockLimit {
     count: usize,
     message: &'static str,
-    /// 达到上限后是否静默截断（true）还是报错（false）
-    truncate: bool,
 }
 
-fn flow_limit() -> BlockLimit {
-    let budget = limits::current();
-    BlockLimit {
-        count: budget.max_docx_blocks,
-        message: "DOCX exceeds the document block budget",
-        truncate: budget.truncate_docx_blocks,
-    }
-}
-
-fn section_limit() -> BlockLimit {
-    BlockLimit {
-        count: limits::current().max_section_blocks,
-        message: "DOCX header/footer exceeds the block budget",
-        truncate: false,
-    }
-}
-
-/// 正文文本累计预算（字节）
-pub(super) fn text_budget() -> usize {
-    limits::current().max_text_bytes
-}
-
-/// DOCX 表格行列与单元格预算
-pub(super) fn table_budget() -> (usize, usize, usize) {
-    let budget = limits::current();
-    (
-        budget.max_table_rows,
-        budget.max_table_columns,
-        budget.max_table_cells,
-    )
-}
+const FLOW_LIMIT: BlockLimit = BlockLimit {
+    count: MAX_BLOCKS,
+    message: "DOCX exceeds 5000 flow blocks",
+};
+const SECTION_LIMIT: BlockLimit = BlockLimit {
+    count: MAX_SECTION_BLOCKS,
+    message: "DOCX header/footer exceeds 500 blocks",
+};
 
 pub(crate) fn parse(
     package: &mut Package,
@@ -133,8 +113,7 @@ pub(crate) fn parse(
         active_note: None,
         cells: 0,
         text_bytes: 0,
-        block_limit: flow_limit(),
-        source_part: None,
+        block_limit: FLOW_LIMIT,
         last_style_id: None,
         last_contextual: false,
         page_height,
@@ -144,12 +123,8 @@ pub(crate) fn parse(
         active_link: None,
         bookmarks: HashMap::new(),
         pending_next_page_break: false,
-        truncated: false,
     };
-    parser.document.source_parts.push(main_part.to_owned());
-    parser.source_part = Some(0);
     parser.body(body)?;
-    parser.source_part = None;
     parser.collect_outline = false;
     resolve_docx_bookmarks(&mut parser.document.blocks, &parser.bookmarks);
     parser.parse_notes()?;
@@ -186,10 +161,6 @@ struct Parser<'a> {
     pub(super) bookmarks: HashMap<String, usize>,
     /// 上一段末尾出现 `<w:br w:type="page"/>` 时置位，落到下一正文块首部
     pub(super) pending_next_page_break: bool,
-    /// 是否已经因块预算用尽而截断正文（只提示一次）
-    truncated: bool,
-    /// 当前正在解析的正文部件在 `document.source_parts` 中的下标；页眉页脚解析期间为 None
-    pub(super) source_part: Option<u16>,
 }
 
 impl Parser<'_> {
@@ -279,15 +250,6 @@ impl Parser<'_> {
 
     fn push(&mut self, element: Element) -> Result<()> {
         if self.document.blocks.len() >= self.block_limit.count {
-            if self.block_limit.truncate {
-                // 大文件档案下按块预算截断：已经解析的前缀仍然可读，正文余下部分不再展开。
-                if !self.truncated {
-                    self.truncated = true;
-                    let message = self.block_limit.message;
-                    self.document.warn(message);
-                }
-                return Ok(());
-            }
             return Err(Error::Limit(self.block_limit.message));
         }
         self.document.blocks.push(element);
@@ -507,6 +469,7 @@ fn is_simple_vml_image(pict: &Node) -> bool {
         && !has_unhandled_vml(pict)
 }
 
+const MAX_OUTLINE_ITEMS: usize = 500;
 const MAX_OUTLINE_TITLE_UTF16: usize = 256;
 
 fn push_outline_item(
@@ -515,7 +478,7 @@ fn push_outline_item(
     block_index: usize,
     raw_title: &str,
 ) {
-    if outline.len() >= limits::current().max_outline_items || !(1..=6).contains(&level) {
+    if outline.len() >= MAX_OUTLINE_ITEMS || !(1..=6).contains(&level) {
         return;
     }
     let Ok(block_index) = u32::try_from(block_index) else {

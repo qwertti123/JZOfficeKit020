@@ -1,4 +1,7 @@
-use jz_office_core::{clear_package_cache, read_part, read_part_limited, Error, MEDIA_PART_LIMIT};
+use jz_office_core::{
+    clear_package_cache, read_part, read_part_limited, Error, LimitError, LimitKind,
+    MEDIA_PART_LIMIT,
+};
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::PathBuf;
@@ -120,21 +123,25 @@ fn read_part_limited_allows_custom_limit() -> TestResult {
 
 #[test]
 fn read_part_accumulates_budget_and_enforces_256_mib_across_calls() -> TestResult {
-    // 读取预算挂在单个 Package 实例上；直接用 Package 验证，避免与其它用例共享全局缓存
+    // Single 16 MiB part
     let archive = TempArchive::new_deflated_padded("chunk.bin", 16 * MIB)?;
-    jz_office_core::with_profile(jz_office_core::Profile::Standard, || {
-        let mut package = jz_office_core::Package::new(std::fs::File::open(archive.path())?)?;
-        for _ in 0..16 {
-            let data = package.read("chunk.bin", 16 * MIB)?;
-            assert_eq!(data.len() as u64, 16 * MIB);
-        }
-        // 第 17 次读取超出 256 MiB 预算
-        assert!(matches!(
-            package.read("chunk.bin", 16 * MIB),
-            Err(Error::Limit(_))
-        ));
-        Ok(())
-    })
+
+    // Read 16 times (16 * 16 MiB = 256 MiB)
+    for _ in 0..16 {
+        let data = read_part(&archive.path, "chunk.bin")?;
+        assert_eq!(data.len() as u64, 16 * MIB);
+    }
+
+    // 17th read must exceed 256 MiB budget in the same cached package
+    let result = read_part(&archive.path, "chunk.bin");
+    assert!(matches!(
+        result,
+        Err(Error::LimitExceeded(LimitError {
+            kind: LimitKind::ExpandedBytes,
+            ..
+        }))
+    ));
+    Ok(())
 }
 
 #[test]

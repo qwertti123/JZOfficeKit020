@@ -16,22 +16,18 @@ final class NativeCore {
     static native void prewarmSearchIndex(String cachedPath) throws IOException;
     static native String search(String cachedPath, String query) throws IOException;
 
-    // ---------------------------------------------------------------- 大文件与编辑扩展
-
-    /** 按限额档案解析（`standard` / `large` / `extreme`），宿主默认使用当前 OfficeLimits 档案 */
-    static native String parseWithProfile(String cachedPath, String profile) throws IOException;
-
-    static native String parseFirstViewportWithProfile(String cachedPath, String profile) throws IOException;
-
-    /** 带选项的检索：区分大小写、整词匹配、命中上限（0 表示按档案默认上限） */
-    static native String searchWithOptions(String cachedPath, String query,
-        boolean caseSensitive, boolean wholeWord, int maxMatches) throws IOException;
-
-    /** 统一的解析入口：按当前档案选择 JNI 分支 */
-    static String parseCurrent(String cachedPath, boolean firstViewport) throws IOException {
-        String profile = OfficeLimits.profile().key();
-        return firstViewport
-            ? parseFirstViewportWithProfile(cachedPath, profile)
-            : parseWithProfile(cachedPath, profile);
-    }
+    /** 当前原生库是否包含批注特性（默认构建为 false）。 */
+    static native boolean annotationsSupported();
+    static native String annotationSidecarLoad(String sidecarPath) throws IOException;
+    static native String annotationSidecarSave(String sidecarPath, String sidecarJson) throws IOException;
+    static native String annotationCaptureDocx(String docPath, String locatorJson, int startChar, int endChar) throws IOException;
+    static native String annotationCaptureXlsx(String docPath, String locatorJson, int startChar, int endChar) throws IOException;
+    static native String annotationCapturePptx(String docPath, String locatorJson, int startChar, int endChar) throws IOException;
+    static native String annotationPdfAnchor(int pageIndex, String rectsJson, String quote) throws IOException;
+    static native String annotationInsert(String sidecarJson, String annotationJson) throws IOException;
+    static native String annotationUpdateBody(String sidecarJson, String id, String body, String modifiedAt) throws IOException;
+    static native String annotationReply(String sidecarJson, String id, String replyJson) throws IOException;
+    static native String annotationSetStatus(String sidecarJson, String id, String status, String modifiedAt) throws IOException;
+    static native String annotationSoftDelete(String sidecarJson, String id, String modifiedAt) throws IOException;
+    static native String annotationsRelocate(String docPath, String sidecarJson) throws IOException;
 }

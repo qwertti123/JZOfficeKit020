@@ -166,7 +166,7 @@ public enum CGElementDrawer {
 
         // 5. 绘制表格 (TABLE)
         if element.type == .table && !element.rows.isEmpty {
-            drawTable(in: ctx, element: element, images: images)
+            drawTable(in: ctx, element: element, images: images, rowRange: nil)
         }
 
         // 6. 绘制段落文本 (TEXT 或形状内文字)
@@ -475,7 +475,8 @@ public enum CGElementDrawer {
     private static func drawTable(
         in ctx: CGContext,
         element: OfficeElement,
-        images: [String: CGImage]
+        images: [String: CGImage],
+        rowRange: Range<Int>?
     ) {
         let rows = element.rows
         let geom = computeTableGeometry(element: element)
@@ -485,10 +486,15 @@ public enum CGElementDrawer {
         let numRows = rows.count
         guard cols > 0 && numRows > 0 else { return }
 
+        let startRow = max(0, rowRange?.lowerBound ?? 0)
+        let endRow = min(numRows, rowRange?.upperBound ?? numRows)
+        guard startRow < endRow else { return }
+        let sliceY0 = rowTops[startRow]
+
         let borderColor = element.stroke != 0 ? (argbToCGColor(element.stroke) ?? argbToCGColor(0xffb7bec7)) : argbToCGColor(0xffb7bec7)
         let borderWidth = element.strokeWidth > 0 ? element.strokeWidth : 0.6
 
-        for r in 0..<numRows {
+        for r in startRow..<endRow {
             let row = rows[r]
             for c in 0..<cols {
                 let m = findMerge(element.merges, r: r, c: c)
@@ -502,13 +508,13 @@ public enum CGElementDrawer {
                     guard m.startRow == r && m.startColumn == c else { continue }
                     x1 = colX[c]
                     x2 = colX[min(cols, m.endColumn + 1)]
-                    y1 = rowTops[r]
-                    y2 = rowTops[min(numRows, m.endRow + 1)]
+                    y1 = rowTops[r] - sliceY0
+                    y2 = rowTops[min(numRows, m.endRow + 1)] - sliceY0
                 } else {
                     x1 = colX[c]
                     x2 = colX[c + 1]
-                    y1 = rowTops[r]
-                    y2 = rowTops[r + 1]
+                    y1 = rowTops[r] - sliceY0
+                    y2 = rowTops[r + 1] - sliceY0
                 }
 
                 let cellRect = CGRect(x: x1, y: y1, width: max(1, x2 - x1), height: max(1, y2 - y1))
@@ -631,12 +637,45 @@ public enum CGElementDrawer {
         public let obstacles: [DocxWrapObstacle]
     }
 
+    public struct DocxTableSlice: Sendable, Equatable {
+        public let rowRange: Range<Int>
+        public let originY: CGFloat
+        public let height: CGFloat
+        public let isFirstSlice: Bool
+        public let isLastSlice: Bool
+
+        public init(rowRange: Range<Int>, originY: CGFloat, height: CGFloat, isFirstSlice: Bool, isLastSlice: Bool) {
+            self.rowRange = rowRange
+            self.originY = originY
+            self.height = height
+            self.isFirstSlice = isFirstSlice
+            self.isLastSlice = isLastSlice
+        }
+    }
+
     public struct DocxPageFrame: Sendable {
         public let pageIndex: Int
         public let frame: CGRect
         public let headerPlacements: [DocxBlockPlacement]
         public let bodyIndices: [Int]
         public let footerPlacements: [DocxBlockPlacement]
+        public let tableSlices: [Int: DocxTableSlice]
+
+        public init(
+            pageIndex: Int,
+            frame: CGRect,
+            headerPlacements: [DocxBlockPlacement],
+            bodyIndices: [Int],
+            footerPlacements: [DocxBlockPlacement],
+            tableSlices: [Int: DocxTableSlice] = [:]
+        ) {
+            self.pageIndex = pageIndex
+            self.frame = frame
+            self.headerPlacements = headerPlacements
+            self.bodyIndices = bodyIndices
+            self.footerPlacements = footerPlacements
+            self.tableSlices = tableSlices
+        }
     }
 
     public struct DocxLayoutPlan: Sendable {
@@ -646,6 +685,38 @@ public enum CGElementDrawer {
         public let contentHeight: CGFloat
         public let pageHeight: CGFloat
         public let pages: [DocxPageFrame]
+        public let tableSlicesByPlacement: [Int: [DocxTableSlice]]
+
+        public init(
+            placements: [DocxBlockPlacement],
+            zOrder: [Int],
+            yOffsets: [CGFloat],
+            contentHeight: CGFloat,
+            pageHeight: CGFloat,
+            pages: [DocxPageFrame],
+            tableSlicesByPlacement: [Int: [DocxTableSlice]] = [:]
+        ) {
+            self.placements = placements
+            self.zOrder = zOrder
+            self.yOffsets = yOffsets
+            self.contentHeight = contentHeight
+            self.pageHeight = pageHeight
+            self.pages = pages
+            self.tableSlicesByPlacement = tableSlicesByPlacement
+        }
+
+        /// 返回表格指定行在文档坐标中的顶部 Y 偏移（兼容跨页按行拆分表格）。
+        public func tableRowYOffset(placementIndex: Int, row: Int, fullRowTops: [CGFloat]) -> CGFloat {
+            guard row >= 0, row < fullRowTops.count else {
+                return placements[placementIndex].frame.minY
+            }
+            if let slices = tableSlicesByPlacement[placementIndex] {
+                for slice in slices where slice.rowRange.contains(row) {
+                    return slice.originY + (fullRowTops[row] - fullRowTops[slice.rowRange.lowerBound])
+                }
+            }
+            return placements[placementIndex].frame.minY + fullRowTops[row]
+        }
     }
 
     public static let docxPageGap: CGFloat = 16
@@ -675,6 +746,9 @@ public enum CGElementDrawer {
         let isParagraphStart: Bool
         let isParagraphEnd: Bool
         let paragraphHeight: CGFloat
+        /// 该行由显式换行符 '\n'（源自 `<w:br/>`）终止，而非排版宽度折行。
+        /// 这类行在两端对齐段落中不得被拉伸（与段落末行同等对待）。
+        let endsWithExplicitBreak: Bool
     }
 
     internal static func resolveLineIndents(
@@ -839,7 +913,7 @@ public enum CGElementDrawer {
             }
 
             let drawLine: CTLine
-            if line.alignment == 3 && !line.isLast, let justified = CTLineCreateJustifiedLine(line.ctLine, 1.0, Double(lineAvailW)) {
+            if line.alignment == 3 && !line.isLast && !line.endsWithExplicitBreak, let justified = CTLineCreateJustifiedLine(line.ctLine, 1.0, Double(lineAvailW)) {
                 drawLine = justified
             } else {
                 drawLine = line.ctLine
@@ -926,7 +1000,8 @@ public enum CGElementDrawer {
                     borderWidth: para.borderWidth,
                     isParagraphStart: true,
                     isParagraphEnd: true,
-                    paragraphHeight: h
+                    paragraphHeight: h,
+                    endsWithExplicitBreak: false
                 ))
                 flowY += h + paraAfter
                 continue
@@ -934,6 +1009,7 @@ public enum CGElementDrawer {
 
             let typesetter = CTTypesetterCreateWithAttributedString(attrString as CFAttributedString)
             let totalLen = attrString.length
+            let nsText = attrString.string as NSString
             var startIdx = 0
             var lineIndex = 0
             var paraLines: [LaidOutLine] = []
@@ -951,21 +1027,98 @@ public enum CGElementDrawer {
                     obstacles: obstacles
                 )
                 let limitW = wrap ? Double(max(min(availableWidth, 8), availableWidth - leftInd - rightInd)) : 1_000_000.0
-                let count = max(1, CTTypesetterSuggestLineBreak(typesetter, startIdx, limitW))
+
+                // 显式换行边界：core 把 `<w:br/>` 转成独立的 "\n" Run，断行必须以它为界。
+                // CTTypesetterSuggestLineBreak 对 '\n' 并不保证断行（可能跨越换行把两行
+                // 合并成一个 CTLine），因此先按 '\n' 切分行段，段内再按宽度折行；
+                // 与鸿蒙端按 '\n' 切分行段的实现保持一致。
+                let breakPos = nsText.range(
+                    of: "\n",
+                    range: NSRange(location: startIdx, length: totalLen - startIdx)
+                ).location
+                let segmentEnd = breakPos == NSNotFound ? totalLen : breakPos
+                let isFirst = startIdx == 0
+
+                if segmentEnd == startIdx {
+                    // 空行段（连续 '\n'、段首或段尾 '\n'）：以 '\n' 所在位置的字体度量
+                    // 生成空行，字符范围只含该 '\n' 本身，保证字符偏移映射连续。
+                    let attrs = attrString.attributes(at: startIdx, effectiveRange: nil)
+                    let spaceLine = CTLineCreateWithAttributedString(
+                        NSAttributedString(string: " ", attributes: attrs)
+                    )
+                    var a: CGFloat = 0
+                    var d: CGFloat = 0
+                    var l: CGFloat = 0
+                    _ = CTLineGetTypographicBounds(spaceLine, &a, &d, &l)
+                    var extent = a + d
+                    if let font = attrs[.font] as? NSFont {
+                        extent = max(extent, font.ascender - font.descender)
+                    }
+                    let h = computeLineHeight(
+                        para: para,
+                        naturalHeight: max(10, max(a + d + max(0, l), extent))
+                    )
+                    let isLast = (startIdx + 1) >= totalLen
+                    paraLines.append(LaidOutLine(
+                        paraIndex: pIdx,
+                        localCharRange: NSRange(location: startIdx, length: 1),
+                        ctLine: spaceLine,
+                        width: 0,
+                        ascent: a,
+                        descent: d,
+                        height: h,
+                        alignment: para.alignment,
+                        leftIndent: leftInd,
+                        rightIndent: rightInd,
+                        before: isFirst ? paraBefore : 0,
+                        after: isLast ? paraAfter : 0,
+                        isLast: isLast,
+                        paraBackground: para.background,
+                        borderTop: para.borderTop,
+                        borderBottom: para.borderBottom,
+                        borderLeft: para.borderLeft,
+                        borderRight: para.borderRight,
+                        borderWidth: para.borderWidth,
+                        isParagraphStart: isFirst,
+                        isParagraphEnd: isLast,
+                        paragraphHeight: 0,
+                        endsWithExplicitBreak: true
+                    ))
+                    flowY += h
+                    startIdx += 1
+                    lineIndex += 1
+                    continue
+                }
+
+                var count = max(1, CTTypesetterSuggestLineBreak(typesetter, startIdx, limitW))
+                if startIdx + count > segmentEnd {
+                    count = segmentEnd - startIdx
+                }
                 let ctLine = CTTypesetterCreateLine(typesetter, CFRange(location: startIdx, length: count))
 
                 var ascent: CGFloat = 0
                 var descent: CGFloat = 0
                 var leading: CGFloat = 0
                 let w = CGFloat(CTLineGetTypographicBounds(ctLine, &ascent, &descent, &leading))
-                let natural = max(10, ascent + descent + max(0, leading))
+                // 行高下限取行内各 Run 字体的 ascent+descent：行尾带 '\n' 或混排字体时
+                // CTLine 的排版边界可能小于实际字形度量，直接采用会让相邻行字形侵入。
+                var extent = ascent + descent
+                attrString.enumerateAttribute(.font, in: NSRange(location: startIdx, length: count)) { value, _, _ in
+                    if let font = value as? NSFont {
+                        extent = max(extent, font.ascender - font.descender)
+                    }
+                }
+                let natural = max(10, max(ascent + descent + max(0, leading), extent))
                 let lineH = computeLineHeight(para: para, naturalHeight: natural)
 
-                let isFirst = startIdx == 0
-                let isLast = (startIdx + count) >= totalLen
+                // 以显式换行结尾的行：'\n' 计入本行字符范围（保持偏移映射与旧行为一致），
+                // 但 CTLine 本身不含 '\n'；这类行在两端对齐时不得被拉伸。
+                let endsWithBreak = (startIdx + count == segmentEnd) && segmentEnd < totalLen
+                let rangeLen = count + (endsWithBreak ? 1 : 0)
+                let isLast = (startIdx + rangeLen) >= totalLen
                 paraLines.append(LaidOutLine(
                     paraIndex: pIdx,
-                    localCharRange: NSRange(location: startIdx, length: count),
+                    localCharRange: NSRange(location: startIdx, length: rangeLen),
                     ctLine: ctLine,
                     width: w,
                     ascent: ascent,
@@ -985,10 +1138,11 @@ public enum CGElementDrawer {
                     borderWidth: para.borderWidth,
                     isParagraphStart: isFirst,
                     isParagraphEnd: isLast,
-                    paragraphHeight: 0
+                    paragraphHeight: 0,
+                    endsWithExplicitBreak: endsWithBreak
                 ))
                 flowY += lineH
-                startIdx += count
+                startIdx += rangeLen
                 lineIndex += 1
             }
 
@@ -1017,7 +1171,8 @@ public enum CGElementDrawer {
                     borderWidth: pl.borderWidth,
                     isParagraphStart: i == 0,
                     isParagraphEnd: i == paraLines.count - 1,
-                    paragraphHeight: paraH
+                    paragraphHeight: paraH,
+                    endsWithExplicitBreak: pl.endsWithExplicitBreak
                 ))
             }
         }
@@ -1291,7 +1446,7 @@ public enum CGElementDrawer {
                 let padding = max(0, block.padding)
                 let availTextW = max(1, elW - padding * 2)
                 let wrap = resolveDocxTextWrap(for: block, isFloating: isFloating)
-                elH = measureParagraphsHeight(block.paragraphs, availableWidth: availTextW, wrap: wrap) + max(8, padding * 2)
+                elH = measureParagraphsHeight(block.paragraphs, availableWidth: availTextW, wrap: wrap) + (block.type == .text ? padding * 2 : max(8, padding * 2))
             } else {
                 elH = 24
             }
@@ -1302,7 +1457,7 @@ public enum CGElementDrawer {
             case 3: blockX = max(0, marginL + availW - elW)
             default: blockX = isFloating ? max(0, min(max(0, docW - elW), block.x)) : marginL
             }
-            let yPos = isFloating ? max(0, curY + block.y) : curY
+            let yPos = isFloating ? max(0, block.anchorVRelative == .page ? block.y : curY + block.y) : curY
             let frame = CGRect(x: blockX, y: yPos, width: elW, height: elH)
             result.append(DocxBlockPlacement(
                 elementIndex: baseElementIndex + offset,
@@ -1313,11 +1468,61 @@ public enum CGElementDrawer {
                 obstacles: []
             ))
             if !isFloating {
-                curY += elH + 4
+                curY += elH + (block.type == .text ? 0 : 4)
             }
             maxBottom = max(maxBottom, frame.maxY)
         }
         return (result, maxBottom)
+    }
+
+    private static func resolveCharacterAnchorPoint(
+        in block: OfficeElement,
+        frame: CGRect,
+        charOffset: Int,
+        obstacles: [DocxWrapObstacle]
+    ) -> (x: CGFloat, lineTopY: CGFloat)? {
+        guard block.type == .text, !block.paragraphs.isEmpty else { return nil }
+        let padding = max(0, block.padding)
+        let availableWidth = max(1, frame.width - padding * 2)
+        let wrap = resolveDocxTextWrap(for: block, isFloating: false)
+        let lines = layoutParagraphs(block.paragraphs, availableWidth: availableWidth, wrap: wrap, obstacles: obstacles)
+        guard !lines.isEmpty else { return nil }
+
+        let clampedOffset = max(0, charOffset)
+        var curY = frame.minY + padding
+        var targetLine: LaidOutLine?
+        var targetLineTopY = curY
+        var targetIndex = clampedOffset
+
+        for line in lines where line.paraIndex == 0 {
+            curY += line.before
+            let start = line.localCharRange.location
+            let end = start + line.localCharRange.length
+            targetLine = line
+            targetLineTopY = curY
+            targetIndex = min(clampedOffset, end)
+            if clampedOffset < end || line.isLast {
+                break
+            }
+            curY += line.height + line.after
+        }
+
+        guard let line = targetLine else { return nil }
+        let lineAvailW = max(1, availableWidth - line.leftIndent - line.rightIndent)
+        var lineX = frame.minX + padding + line.leftIndent
+        if line.alignment == 1 {
+            lineX += (lineAvailW - line.width) / 2.0
+        } else if line.alignment == 2 {
+            lineX += lineAvailW - line.width
+        }
+        let drawLine: CTLine
+        if line.alignment == 3 && !line.isLast, let justified = CTLineCreateJustifiedLine(line.ctLine, 1.0, Double(lineAvailW)) {
+            drawLine = justified
+        } else {
+            drawLine = line.ctLine
+        }
+        let offsetX = CGFloat(CTLineGetOffsetForStringIndex(drawLine, targetIndex, nil))
+        return (x: lineX + offsetX, lineTopY: targetLineTopY)
     }
 
     private static func shiftPlacements(_ items: [DocxBlockPlacement], dy: CGFloat) -> [DocxBlockPlacement] {
@@ -1388,7 +1593,52 @@ public enum CGElementDrawer {
         var pageBehind: [[Int]] = [[]]
         var pageFlow: [[Int]] = [[]]
         var pageFront: [[Int]] = [[]]
+        var pageTableSlices: [[Int: DocxTableSlice]] = [[:]]
+        var tableSlicesByPlacement: [Int: [DocxTableSlice]] = [:]
+        var pendingAnchors: [(placementIndex: Int, pageIndex: Int, behindDoc: Bool)] = []
         var maxBottom: CGFloat = pageH
+        let outlineBlockIndices = Set(doc.outline.map { Int($0.blockIndex) })
+
+        func safeTableCutIndices(merges: [OfficeCellRange], numRows: Int) -> [Int] {
+            var cuts: [Int] = []
+            for r in 1..<numRows {
+                let blocked = merges.contains { $0.startRow < r && $0.endRow >= r }
+                if !blocked {
+                    cuts.append(r)
+                }
+            }
+            cuts.append(numRows)
+            return cuts
+        }
+
+        func estimateNextBlockKeepHeight(after bodyIndex: Int) -> CGFloat {
+            let nextIdx = bodyIndex + 1
+            guard nextIdx < doc.blocks.count else { return 0 }
+            let nextBlock = doc.blocks[nextIdx]
+            guard nextBlock.wrapMode == .inline else { return 0 }
+            let nextW: CGFloat = nextBlock.width > 0 ? min(availW, nextBlock.width) : availW
+            if nextBlock.type == .table && !nextBlock.rows.isEmpty {
+                var tbl = nextBlock
+                tbl.width = nextW
+                let geom = computeTableGeometry(element: tbl)
+                let keepRows = min(2, nextBlock.rows.count)
+                return min(100, geom.rowTops[keepRows])
+            }
+            if nextBlock.height > 0 {
+                let scaled = (nextBlock.width > availW && nextBlock.width > 0) ? nextBlock.height * (nextW / nextBlock.width) : nextBlock.height
+                return min(72, scaled)
+            }
+            if !nextBlock.paragraphs.isEmpty {
+                let padding = max(0, nextBlock.padding)
+                let h = measureParagraphsHeight(
+                    nextBlock.paragraphs,
+                    availableWidth: max(1, nextW - padding * 2),
+                    wrap: resolveDocxTextWrap(for: nextBlock, isFloating: false)
+                ) + (nextBlock.type == .text ? padding * 2 : max(8, padding * 2))
+                return min(60, h)
+            }
+            return 0
+        }
 
         func advancePage() {
             if !activeObstacles.isEmpty {
@@ -1401,10 +1651,11 @@ public enum CGElementDrawer {
             pageBehind.append([])
             pageFlow.append([])
             pageFront.append([])
+            pageTableSlices.append([:])
         }
 
         var globalIndex = doc.headerBlocks.count
-        for block in doc.blocks {
+        for (bodyIndex, block) in doc.blocks.enumerated() {
             let isFloating = block.wrapMode != .inline
             if let limitY = maxHeight, !isFloating && curY >= limitY - 16 {
                 break
@@ -1456,10 +1707,14 @@ public enum CGElementDrawer {
                 }
             } else if block.type == .line {
                 elH = 0
-            } else if block.type == .table && !block.rows.isEmpty {
-                var tbl = block
-                tbl.width = elW
-                elH = measureTableHeight(element: tbl)
+            } else if block.type == .table {
+                if block.rows.isEmpty {
+                    elH = 0
+                } else {
+                    var tbl = block
+                    tbl.width = elW
+                    elH = measureTableHeight(element: tbl)
+                }
             }
 
             if isFloating {
@@ -1482,10 +1737,21 @@ public enum CGElementDrawer {
                 case 3:
                     floatX = max(0, marginL + availW - elW)
                 default:
-                    floatX = max(0, min(max(0, docW - elW), block.x))
+                    if block.anchorHRelative == .character {
+                        floatX = max(0, min(max(0, docW - elW), marginL + block.x))
+                    } else {
+                        floatX = max(0, min(max(0, docW - elW), block.x))
+                    }
                 }
 
-                let floatY = max(pageOriginY + contentTopRel, curY + block.y)
+                // page/margin 参照直接相对页顶计算；paragraph/line 参照保留负偏移，仅以当前页顶为下界
+                let rawFloatY: CGFloat
+                if block.anchorVRelative == .page {
+                    rawFloatY = pageOriginY + block.y
+                } else {
+                    rawFloatY = curY + block.y
+                }
+                let floatY = max(pageOriginY, rawFloatY)
                 let placedY: CGFloat
                 if block.wrapMode == .topAndBottom {
                     let clearY = max(curY, maxObstacleBottom(activeObstacles))
@@ -1539,6 +1805,13 @@ public enum CGElementDrawer {
                     frontIndices.append(placementIdx)
                     pageFront[pageIdx].append(placementIdx)
                 }
+                if block.wrapMode == .none && (
+                    block.anchorHRelative == .character
+                    || block.anchorVRelative == .line
+                    || block.y < 0
+                ) {
+                    pendingAnchors.append((placementIndex: placementIdx, pageIndex: pageIdx, behindDoc: block.behindDoc))
+                }
                 pageHasBody = true
                 maxBottom = max(maxBottom, frame.maxY)
             } else {
@@ -1565,7 +1838,7 @@ public enum CGElementDrawer {
                 }
 
                 func measureInlineBlock(at y: CGFloat, obstacles: [DocxWrapObstacle]) -> (CGFloat, [DocxWrapObstacle]) {
-                    if elH > 0 || block.type == .line {
+                    if elH > 0 || block.type == .line || (block.type == .table && block.rows.isEmpty) {
                         return (elH, [])
                     }
                     guard !block.paragraphs.isEmpty else { return (80, []) }
@@ -1585,12 +1858,102 @@ public enum CGElementDrawer {
                         availableWidth: availTextW,
                         wrap: wrap,
                         obstacles: localObs
-                    ) + max(8, padding * 2)
+                    ) + (block.type == .text ? padding * 2 : max(8, padding * 2))
                     return (measuredH, localObs)
                 }
 
                 var (finalH, localObstacles) = measureInlineBlock(at: curY, obstacles: activeObstacles)
-                if pageHasBody && (curY - pageOriginY) + finalH > contentBottomRel {
+                let remainingOnPage = (pageOriginY + contentBottomRel) - curY
+
+                // 跨页表格按安全行边界拆分，绝不在单行内部硬截断，也不把整张长表盲目推到下一页留大白。
+                if block.type == .table && !block.rows.isEmpty && block.rows.count > 1 && finalH > remainingOnPage {
+                    var tbl = block
+                    tbl.width = elW
+                    let geom = computeTableGeometry(element: tbl)
+                    let numRows = block.rows.count
+                    let cuts = safeTableCutIndices(merges: block.merges, numRows: numRows)
+
+                    let placementIdx = placements.count
+                    var firstSliceFrame: CGRect? = nil
+                    var slices: [DocxTableSlice] = []
+                    var startRow = 0
+                    let minFirstChunkEnd = cuts.first(where: { $0 >= min(2, numRows) }) ?? cuts[0]
+
+                    while startRow < numRows {
+                        if let limitY = maxHeight, curY >= limitY - 16 {
+                            break
+                        }
+                        let availNow = (pageOriginY + contentBottomRel) - curY
+                        let rowY0 = geom.rowTops[startRow]
+                        // 当前页已有内容且连「表头 + 首行」都放不下时，先整块换页
+                        if startRow == 0 && pageHasBody {
+                            let minH = geom.rowTops[minFirstChunkEnd] - rowY0
+                            if minH > availNow {
+                                advancePage()
+                                continue
+                            }
+                        }
+                        var chosenEnd: Int? = nil
+                        for cut in cuts where cut > startRow {
+                            let h = geom.rowTops[cut] - rowY0
+                            if h <= availNow {
+                                chosenEnd = cut
+                            } else {
+                                break
+                            }
+                        }
+                        let endRow: Int
+                        if let chosenEnd {
+                            endRow = chosenEnd
+                        } else if pageHasBody {
+                            advancePage()
+                            continue
+                        } else {
+                            // 单个不可拆分的合并组或超高行超过整页高度时，按最小安全边界推进避免死循环
+                            endRow = cuts.first(where: { $0 > startRow }) ?? numRows
+                        }
+                        let sliceH = geom.rowTops[endRow] - rowY0
+                        let slice = DocxTableSlice(
+                            rowRange: startRow..<endRow,
+                            originY: curY,
+                            height: sliceH,
+                            isFirstSlice: startRow == 0,
+                            isLastSlice: endRow == numRows
+                        )
+                        if firstSliceFrame == nil {
+                            firstSliceFrame = CGRect(x: blockX, y: curY, width: elW, height: finalH)
+                        }
+                        slices.append(slice)
+                        pageTableSlices[pageIdx][placementIdx] = slice
+                        pageFlow[pageIdx].append(placementIdx)
+                        pageHasBody = true
+                        curY += sliceH + 8
+                        maxBottom = max(maxBottom, curY)
+                        startRow = endRow
+                        if startRow < numRows {
+                            advancePage()
+                        }
+                    }
+
+                    if let frame = firstSliceFrame {
+                        placements.append(DocxBlockPlacement(
+                            elementIndex: globalIndex,
+                            element: block,
+                            frame: frame,
+                            isFloating: false,
+                            behindDoc: false,
+                            obstacles: []
+                        ))
+                        flowIndices.append(placementIdx)
+                        tableSlicesByPlacement[placementIdx] = slices
+                    }
+                    globalIndex += 1
+                    continue
+                }
+
+                // 标题与后续块首部同页保护（keep-with-next），避免标题孤零零留在页尾
+                let keepNextH = outlineBlockIndices.contains(bodyIndex) ? estimateNextBlockKeepHeight(after: bodyIndex) : 0
+                if pageHasBody && (curY - pageOriginY) + finalH + keepNextH > contentBottomRel {
                     advancePage()
                     if let limitY = maxHeight, curY >= limitY - 16 {
                         break
@@ -1610,8 +1973,63 @@ public enum CGElementDrawer {
                 ))
                 flowIndices.append(placementIdx)
                 pageFlow[pageIdx].append(placementIdx)
+                if !pendingAnchors.isEmpty && block.type == .text {
+                    for pending in pendingAnchors {
+                        let oldPlacement = placements[pending.placementIndex]
+                        let pEl = oldPlacement.element
+                        let pFrame = oldPlacement.frame
+                        let anchorPt: (x: CGFloat, lineTopY: CGFloat)? = (
+                            pEl.anchorHRelative == .character || pEl.anchorVRelative == .line
+                        ) ? resolveCharacterAnchorPoint(
+                            in: block,
+                            frame: frame,
+                            charOffset: pEl.anchorCharOffset ?? 0,
+                            obstacles: localObstacles
+                        ) : nil
+
+                        let resolvedX: CGFloat
+                        if pEl.horizontalAlign == 0 && pEl.anchorHRelative == .character, let anchorPt {
+                            resolvedX = max(0, min(max(0, docW - pFrame.width), anchorPt.x + pEl.x))
+                        } else {
+                            resolvedX = pFrame.minX
+                        }
+
+                        let resolvedY: CGFloat
+                        switch pEl.anchorVRelative {
+                        case .page:
+                            resolvedY = max(pageOriginY, pageOriginY + pEl.y)
+                        case .line:
+                            let baseY = anchorPt?.lineTopY ?? frame.minY
+                            resolvedY = max(pageOriginY, baseY + pEl.y)
+                        case .paragraph:
+                            resolvedY = max(pageOriginY, frame.minY + pEl.y)
+                        }
+
+                        let updatedFrame = CGRect(x: resolvedX, y: resolvedY, width: pFrame.width, height: pFrame.height)
+                        placements[pending.placementIndex] = DocxBlockPlacement(
+                            elementIndex: oldPlacement.elementIndex,
+                            element: oldPlacement.element,
+                            frame: updatedFrame,
+                            isFloating: true,
+                            behindDoc: oldPlacement.behindDoc,
+                            obstacles: []
+                        )
+                        if pending.pageIndex != pageIdx {
+                            if pending.behindDoc {
+                                pageBehind[pending.pageIndex].removeAll { $0 == pending.placementIndex }
+                                pageBehind[pageIdx].append(pending.placementIndex)
+                            } else {
+                                pageFront[pending.pageIndex].removeAll { $0 == pending.placementIndex }
+                                pageFront[pageIdx].append(pending.placementIndex)
+                            }
+                        }
+                        maxBottom = max(maxBottom, updatedFrame.maxY)
+                    }
+                    pendingAnchors.removeAll()
+                }
                 pageHasBody = true
-                curY += finalH + 8
+                // 普通 DOCX 文本块已自带段前/段后距与精确行高，不再额外叠加固定 8pt 段间空隙
+                curY += finalH + (block.type == .text ? 0 : 8)
                 maxBottom = max(maxBottom, curY)
             }
 
@@ -1643,7 +2061,8 @@ public enum CGElementDrawer {
                 frame: pageFrame,
                 headerPlacements: headers,
                 bodyIndices: bodyOrdered,
-                footerPlacements: footers
+                footerPlacements: footers,
+                tableSlices: pageTableSlices[p]
             ))
         }
 
@@ -1657,27 +2076,32 @@ public enum CGElementDrawer {
             yOffsets: placements.map { $0.frame.minY },
             contentHeight: totalHeight,
             pageHeight: pageH,
-            pages: pages
+            pages: pages,
+            tableSlicesByPlacement: tableSlicesByPlacement
         )
     }
 
     public static func drawDocxPlacement(
         in ctx: CGContext,
         placement: DocxBlockPlacement,
-        images: [String: CGImage]
+        images: [String: CGImage],
+        tableSlice: DocxTableSlice? = nil
     ) {
         var el = placement.element
         el.x = 0
         el.y = 0
         el.width = placement.frame.width
-        el.height = placement.frame.height
+        el.height = tableSlice?.height ?? placement.frame.height
         if !placement.isFloating && el.type == .text {
             el.textWrap = resolveDocxTextWrap(for: placement.element, isFloating: false)
         }
 
         ctx.saveGState()
-        ctx.translateBy(x: placement.frame.minX, y: placement.frame.minY)
-        if el.type == .text && !placement.obstacles.isEmpty {
+        let drawY = tableSlice?.originY ?? placement.frame.minY
+        ctx.translateBy(x: placement.frame.minX, y: drawY)
+        if let tableSlice, el.type == .table && !el.rows.isEmpty {
+            drawTable(in: ctx, element: el, images: images, rowRange: tableSlice.rowRange)
+        } else if el.type == .text && !placement.obstacles.isEmpty {
             if el.transform.count >= 6 {
                 let m = el.transform
                 ctx.concatenate(CGAffineTransform(a: m[0], b: m[1], c: m[2], d: m[3], tx: m[4], ty: m[5]))
@@ -1750,7 +2174,8 @@ public enum CGElementDrawer {
                     cellHeight: cellH,
                     contentHeight: contentHeight
                 )
-                let cellOrigin = CGPoint(x: cellX + pad.left, y: blockOriginY + rowTops[anchorR] + vOffset)
+                let rowOriginY = plan.tableRowYOffset(placementIndex: match.elementIndex, row: anchorR, fullRowTops: rowTops)
+                let cellOrigin = CGPoint(x: cellX + pad.left, y: rowOriginY + vOffset)
                 return charHighlightRects(
                     paragraphs: cellParas,
                     targetParagraphIndex: match.paragraphIndex,
@@ -1952,7 +2377,7 @@ public enum CGElementDrawer {
                     }
 
                     let effectiveLine: CTLine
-                    if line.alignment == 3 && !line.isLast,
+                    if line.alignment == 3 && !line.isLast && !line.endsWithExplicitBreak,
                        let justified = CTLineCreateJustifiedLine(line.ctLine, 1.0, Double(lineAvailW)) {
                         effectiveLine = justified
                     } else {

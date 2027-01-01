@@ -66,7 +66,7 @@ pub(crate) fn parse(compound: &Compound, scope: crate::Scope) -> Result<Document
             "Legacy PPT slide structure was unreadable; the text is shown as a page-by-page dump instead.",
         );
     }
-    let budget = crate::limits::current().max_slides;
+    let budget = super::budget().max_slides;
     if slides.len() > budget {
         document.warn("Legacy PPT exceeds the slide budget; remaining slides are truncated");
         slides.truncate(budget);
@@ -154,7 +154,7 @@ fn text_only_slides(stream: &[u8]) -> Vec<SlideText> {
             }
         }
     }
-    let budget = crate::limits::current().max_slides.saturating_mul(TEXT_ONLY_LINES_PER_PAGE);
+    let budget = super::budget().max_slides.saturating_mul(TEXT_ONLY_LINES_PER_PAGE);
     if lines.len() > budget {
         lines.truncate(budget);
     }

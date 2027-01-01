@@ -41,20 +41,14 @@ final class SpreadsheetDocument {
 
     static final class Cell {
         static final int MAX_PREVIEW_LENGTH = 4096;
-
-        /** 预览文本上限，随限额档案放大（core 侧 Large 档案为 32 768） */
-        static int previewLimit() {
-            return Math.max(MAX_PREVIEW_LENGTH, OfficeLimits.maxCellPreview());
-        }
         int row, column, style;
         String text = "";
         boolean numeric;
         String link;
 
         String previewText() {
-            int limit = previewLimit();
-            if (text.length() <= limit) return text;
-            int end = limit - 1;
+            if (text.length() <= MAX_PREVIEW_LENGTH) return text;
+            int end = MAX_PREVIEW_LENGTH - 1;
             if (Character.isHighSurrogate(text.charAt(end - 1)) && Character.isLowSurrogate(text.charAt(end))) end--;
             return text.substring(0, end) + "\u2026";
         }

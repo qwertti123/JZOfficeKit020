@@ -7,8 +7,6 @@ public final class DocumentDecoderChecks {
     private static int passed;
 
     public static void main(String[] args) throws Exception {
-        // 历史断言按标准档案的边界编写；放大档案另见 checkLargeProfileLimits()
-        OfficeLimits.setProfile(OfficeLimits.Profile.STANDARD);
         checkSpreadsheetDecodeAndValidation();
         checkSheetDrawingElements();
         checkSheetImageAndShapeElements();
@@ -309,9 +307,7 @@ public final class DocumentDecoderChecks {
         try {
             DocumentDecoder.decodeSearchMatches(json);
         } catch (IOException expected) {
-            // 文案现在会追加底层原因（"Invalid core search result: ..."），按前缀断言
-            check(expected.getMessage() != null && expected.getMessage().startsWith("Invalid core search result"),
-                label + " message: " + expected.getMessage());
+            check("Invalid core search result".equals(expected.getMessage()), label + " message: " + expected.getMessage());
             return;
         }
         throw new AssertionError("Expected search rejection for: " + label);
@@ -834,9 +830,7 @@ public final class DocumentDecoderChecks {
         try {
             DocumentDecoder.decode(json);
         } catch (IOException expected) {
-            // 文案现在会追加底层原因，按前缀断言
-            check(expected.getMessage() != null && expected.getMessage().startsWith(expectedMessage),
-                label + " message: " + expected.getMessage());
+            check(expectedMessage.equals(expected.getMessage()), label + " message: " + expected.getMessage());
             return;
         }
         throw new AssertionError("Expected rejection for: " + label);

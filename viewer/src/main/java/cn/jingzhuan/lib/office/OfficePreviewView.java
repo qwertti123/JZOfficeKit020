@@ -29,7 +29,6 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.OverScroller;
-import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -430,7 +429,7 @@ public final class OfficePreviewView extends View {
             } catch (IOException | RuntimeException | LinkageError | OutOfMemoryError failure) {
                 Exception error = failure instanceof Exception ? (Exception) failure
                     : failure instanceof OutOfMemoryError ? new IOException("Not enough memory to open document", failure)
-                    : new IOException("Native core is unavailable for this device ABI: " + failure, failure);
+                    : new IOException("Native core is unavailable for this device ABI", failure);
                 main.post(() -> {
                     if (token != generation) return;
                     status = "Unable to open document"; invalidate();
@@ -729,16 +728,7 @@ public final class OfficePreviewView extends View {
     private float top() { return isSpreadsheet() ? 0 : 12 * getResources().getDisplayMetrics().density; }
     private int maxX() { return Math.max(0, Math.round(contentWidth * scale() - getWidth())); }
     private int maxY() { return Math.max(0, Math.round(contentHeight * scale() + 2 * top() - getHeight())); }
-    private void clampOffsets() {
-        // NaN / Inf 一旦进入偏移量就会永久污染变换矩阵：Skia 拿到非有限坐标会画出灰黑条纹，
-        // 且在后续手势中无法自愈。这里统一把非有限值归零。
-        if (!Float.isFinite(offsetX)) offsetX = 0;
-        if (!Float.isFinite(offsetY)) offsetY = 0;
-        if (!Float.isFinite(zoom) || zoom <= 0) zoom = 1;
-        if (!Float.isFinite(zoomOverflow)) zoomOverflow = 0;
-        offsetX = Math.max(0, Math.min(maxX(), offsetX));
-        offsetY = Math.max(0, Math.min(maxY(), offsetY));
-    }
+    private void clampOffsets() { offsetX = Math.max(0, Math.min(maxX(), offsetX)); offsetY = Math.max(0, Math.min(maxY(), offsetY)); }
 
     /**
      * 越界抵抗：把超出边界的原始量压成逐次收敛的显示量，越推越难推，但永不越过 limit。
@@ -912,9 +902,6 @@ public final class OfficePreviewView extends View {
     @Override public boolean canScrollHorizontally(int direction) { return direction < 0 ? offsetX > 0 : offsetX < maxX(); }
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         if (!applyRestoredState() && !applyPendingJump()) { clampOffsets(); updateCurrentPage(); }
-        // 尺寸（尤其是从 0 恢复）变化后必须重绘：onDraw 中的零尺寸保护会直接返回，
-        // 不补一次 invalidate 就会停留在上一次的空白/条纹画面。
-        invalidate();
     }
 
     private boolean applyRestoredState() {
@@ -941,10 +928,6 @@ public final class OfficePreviewView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        // 键盘弹出、分屏、底部弹层动画期间视图可能瞬间被压到 0 尺寸，
-        // 此时按文档坐标计算会得到 Inf/NaN，绘制结果就是灰黑条纹。尺寸恢复后重绘即可。
-        if (getWidth() <= 0 || getHeight() <= 0) return;
-        if (document != null && (!Float.isFinite(scale()) || scale() <= 0)) return;
         if (document == null) {
             paint.setColor(0xff656b73);
             paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16, getResources().getDisplayMetrics()));
@@ -1776,15 +1759,6 @@ public final class OfficePreviewView extends View {
     }
 
     public void search(String query, SearchCallback callback) {
-        search(query, false, false, 0, callback);
-    }
-
-    /**
-     * 带选项的检索：区分大小写、整词匹配、命中上限（0 表示按限额档案默认上限）。
-     * 大文件档案默认最多返回 10 万条命中，避免超长文档的检索结果被过早截断。
-     */
-    public void search(String query, boolean caseSensitive, boolean wholeWord, int maxMatches,
-        SearchCallback callback) {
         requireMainThread();
         if (searchPending != null) {
             searchPending.cancel(true);
@@ -1809,7 +1783,7 @@ public final class OfficePreviewView extends View {
         final int token = generation;
         searchPending = executor.submit(() -> {
             try {
-                String json = NativeCore.searchWithOptions(path, trimmed, caseSensitive, wholeWord, maxMatches);
+                String json = NativeCore.search(path, trimmed);
                 final List<OfficeDocument.SearchMatch> internalMatches = DocumentDecoder.decodeSearchMatches(json);
                 final List<SearchMatch> matches = new ArrayList<>(internalMatches.size());
                 for (OfficeDocument.SearchMatch m : internalMatches) {

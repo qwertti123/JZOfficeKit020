@@ -6,7 +6,6 @@
 //! 不做还原，输出与 XLSX 相同的平台无关模型，渲染与交互（滚动、切表、搜索、复制）完全复用。
 
 use crate::legacy::cfb::Compound;
-use crate::limits;
 use crate::model::{Document, Kind};
 use crate::spreadsheet::{Cell, CellRange, CellStyle, Sheet, SheetGeometry};
 use crate::{Error, Result};
@@ -113,7 +112,7 @@ pub(crate) fn parse(compound: &Compound, scope: crate::Scope) -> Result<Document
             REC_EOF => break,
             REC_BOUNDSHEET => {
                 if let Some(sheet) = boundsheet(data) {
-                    if sheets.len() >= limits::current().max_sheets {
+                    if sheets.len() >= super::budget().max_sheets {
                         document.warn("Workbook sheet count exceeds the sheet budget");
                         break;
                     }
@@ -214,7 +213,7 @@ fn read_sst(data: &[u8], records: &mut Records<'_>, strings: &mut Vec<String>) -
         }
     }
     let mut reader = Segments::new(segments);
-    let max = limits::current().max_shared_strings.min(unique);
+    let max = super::budget().max_shared_strings.min(unique);
     for _ in 0..max {
         let Some(text) = reader.read_unicode_string() else {
             break;
@@ -350,7 +349,7 @@ fn parse_sheet(
     style: &CellStyle,
     document: &mut Document,
 ) -> Result<Sheet> {
-    let budget = limits::current();
+    let budget = super::budget();
     let max_rows = budget.max_rows as usize;
     let max_columns = budget.max_columns as usize;
     let max_cells = budget.max_cells;
@@ -697,6 +696,8 @@ fn push_cell(
         style: 0,
         numeric,
         link: None,
+        value: None,
+        cf: None,
     });
 }
 

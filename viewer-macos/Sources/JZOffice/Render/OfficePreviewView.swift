@@ -67,6 +67,8 @@ public final class OfficePreviewController: ObservableObject {
 
     @Published internal var targetHighlightRect: CGRect? = nil
     internal var currentFilePath: String? = nil
+    /// 每次 loadDocument 递增；异步解析完成后用它丢弃过期的加载结果。
+    internal var loadGeneration: UInt = 0
     private var activeSearchTask: Task<Void, Never>? = nil
 
     private var pageListeners: [UUID: (Int, Int) -> Void] = [:]
@@ -177,9 +179,26 @@ public final class OfficePreviewController: ObservableObject {
             }
         }
         guard page != currentPage else { return }
-        currentPage = page
-        notifyPageListeners()
+        // 画布在滚动与布局过程中同步回调本方法；若此刻直接写 @Published 的
+        // currentPage，SwiftUI 会在 AppKit 的约束更新阶段发起失效，macOS 26+
+        // 直接抛 NSException（_postWindowNeedsUpdateConstraints）。合并连续
+        // 检测结果，推迟到下一轮主队列再发布。
+        pendingDetectedPage = page
+        guard !detectedPagePublishScheduled else { return }
+        detectedPagePublishScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.detectedPagePublishScheduled = false
+            guard let pending = self.pendingDetectedPage else { return }
+            self.pendingDetectedPage = nil
+            guard pending != self.currentPage else { return }
+            self.currentPage = pending
+            self.notifyPageListeners()
+        }
     }
+
+    private var pendingDetectedPage: Int?
+    private var detectedPagePublishScheduled = false
 
     public func onPageScrollDetected(_ page: Int) {
         onPageScrollDetected(page: page)
@@ -314,6 +333,15 @@ public final class OfficePreviewController: ObservableObject {
         return true
     }
 
+    /// 直接定位到指定序号的命中项（供搜索结果列表点击跳转使用）
+    @discardableResult
+    public func selectMatch(at index: Int) -> Bool {
+        guard index >= 0 && index < searchResults.count else { return false }
+        currentMatchIndex = index
+        updateTargetForCurrentMatch()
+        return true
+    }
+
     public func clearSearch() {
         activeSearchTask?.cancel()
         searchQuery = ""
@@ -418,8 +446,12 @@ public struct OfficePreviewView: View {
                     let canvasW = Self.canvasFrameDimension(scaled: scaledW, viewport: viewportGeo.size.width, kind: doc.kind)
                     let canvasH = Self.canvasFrameDimension(scaled: scaledH, viewport: viewportGeo.size.height, kind: doc.kind)
 
+                    let scrollAxes: Axis.Set = Self.needsHorizontalScroll(kind: doc.kind, scaledWidth: scaledW, viewportWidth: viewportGeo.size.width)
+                        ? [.horizontal, .vertical]
+                        : [.vertical]
+
                     ScrollViewReader { scrollProxy in
-                        ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                        ScrollView(scrollAxes, showsIndicators: true) {
                             ZStack(alignment: .topLeading) {
                                 OfficeCanvasRepresentable(
                                     document: doc,
@@ -509,6 +541,11 @@ public struct OfficePreviewView: View {
     }
 
     /// 画布外边距：DOCX/PPTX 保留 16pt 纸张留白，XLSX 行列标头贴合视口左上角不留外边距
+    internal static func needsHorizontalScroll(kind: OfficeKind, scaledWidth: CGFloat, viewportWidth: CGFloat) -> Bool {
+        if kind == .xlsx { return true }
+        return scaledWidth > viewportWidth - canvasPadding(for: kind) * 2
+    }
+
     internal static func canvasPadding(for kind: OfficeKind) -> CGFloat {
         kind == .xlsx ? 0 : 16
     }
@@ -538,7 +575,17 @@ public struct OfficePreviewView: View {
     }
 
     @MainActor
-    private func loadDocument(from url: URL) async {
+    func loadDocument(
+        from url: URL,
+        parseDocument: @escaping @Sendable (String) async throws -> OfficeDocument = { path in
+            try await Task.detached(priority: .userInitiated) {
+                return try NativeCore.parseDocument(at: path)
+            }.value
+        }
+    ) async {
+        guard !Task.isCancelled else { return }
+        controller.loadGeneration &+= 1
+        let generation = controller.loadGeneration
         controller.imageLoader?.close()
         controller.imageLoader = nil
         controller.isLoading = true
@@ -554,9 +601,10 @@ public struct OfficePreviewView: View {
 
         let path = url.path
         do {
-            let parsed = try await Task.detached(priority: .userInitiated) {
-                return try NativeCore.parseDocument(at: path)
-            }.value
+            let parsed = try await parseDocument(path)
+            // `.task(id: fileURL)` 会在切文档时取消旧任务，但 detached 解析会继续跑完；
+            // 这里用取消状态 + generation 丢弃过期结果，避免旧文档覆盖新文档状态。
+            guard !Task.isCancelled, generation == controller.loadGeneration else { return }
 
             let loader = OfficeImageLoader(filePath: path) { [weak controller] in
                 controller?.notifyImageDecoded()
@@ -585,6 +633,7 @@ public struct OfficePreviewView: View {
             onLoaded?(info)
             onPageChange?(initialPage, effectivePageCount)
         } catch {
+            guard !Task.isCancelled, generation == controller.loadGeneration else { return }
             controller.isLoading = false
             controller.errorMessage = error.localizedDescription
             onError?(error)
@@ -1195,10 +1244,27 @@ final class OfficeDocumentNSView: NSView, NSMenuItemValidation {
                     }
                     for idx in page.bodyIndices {
                         let placement = plan.placements[idx]
-                        if !expandedDocxHitRect(placement).intersects(docVisible) {
+                        let slice = page.tableSlices[idx]
+                        let hitRect: CGRect
+                        if let slice {
+                            hitRect = CGRect(
+                                x: placement.frame.minX,
+                                y: slice.originY,
+                                width: placement.frame.width,
+                                height: slice.height
+                            )
+                        } else {
+                            hitRect = expandedDocxHitRect(placement)
+                        }
+                        if !hitRect.intersects(docVisible) {
                             continue
                         }
-                        CGElementDrawer.drawDocxPlacement(in: ctx, placement: placement, images: activeImages)
+                        CGElementDrawer.drawDocxPlacement(
+                            in: ctx,
+                            placement: placement,
+                            images: activeImages,
+                            tableSlice: slice
+                        )
                     }
                     for footer in page.footerPlacements {
                         CGElementDrawer.drawDocxPlacement(in: ctx, placement: footer, images: activeImages)

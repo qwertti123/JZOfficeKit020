@@ -6,7 +6,7 @@
 //!
 //! 所有长度都经过上限校验并检测环链，恶意的 FAT 表无法让读取陷入死循环或无限扩容。
 
-use crate::{limits, Error, Result};
+use crate::{Error, Result};
 
 const MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
@@ -208,7 +208,7 @@ impl Compound {
 
     /// 读取一条扇区链。`size` 为 0 时读完整条链（用于 FAT / 目录这类长度未知的链）。
     fn read_chain(&self, start: u32, size: u64, allow_mini: bool) -> Result<Vec<u8>> {
-        let budget = limits::current().max_part_bytes;
+        let budget = super::budget().max_part_bytes;
         let use_mini = allow_mini && size > 0 && size < 4096;
         let (table, unit, total) = if use_mini {
             (

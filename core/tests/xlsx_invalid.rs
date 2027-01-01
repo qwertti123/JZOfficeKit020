@@ -1,6 +1,6 @@
 pub mod support;
 
-use jz_office_core::{parse_reader, Error};
+use jz_office_core::{parse_reader, Error, LimitError, LimitKind};
 use std::io::Cursor;
 use support::{
     package::{archive, replace, Parts, TestResult},
@@ -13,137 +13,149 @@ fn fixture(body: &str) -> Parts {
     parts
 }
 
-/// 这些用例的边界值按标准档案（原默认上限）设计，统一在标准档案下运行
-fn standard<T>(run: impl FnOnce() -> T) -> T {
-    jz_office_core::with_profile(jz_office_core::Profile::Standard, run)
-}
-
 #[test]
 fn rejects_malformed_coordinates_and_duplicate_cells() -> TestResult {
-    standard(|| {
-        for reference in [
-            "A0", "A01", "1A", "a1", "$A$1", "A", "1", "A-1", "A1:B2", "A2", "A1!", "A1 A2",
-        ] {
-            let parts = fixture(&format!(
-                r#"<sheetData><row r="1"><c r="{reference}"><v>1</v></c></row></sheetData>"#
-            ));
-            assert!(
-                matches!(
-                    parse_reader(Cursor::new(archive(&parts)?)),
-                    Err(Error::Invalid(_))
-                ),
-                "{reference}"
-            );
-        }
-        for body in [
-            r#"<sheetData><row r="1"><c r="A1"/><c r="A1"/></row></sheetData>"#,
-            r#"<sheetData><row r="1"/><row r="1"/></sheetData>"#,
-        ] {
-            assert!(matches!(
-                parse_reader(Cursor::new(archive(&fixture(body))?)),
+    for reference in [
+        "A0", "A01", "1A", "a1", "$A$1", "A", "1", "A-1", "A1:B2", "A2", "A1!", "A1 A2",
+    ] {
+        let parts = fixture(&format!(
+            r#"<sheetData><row r="1"><c r="{reference}"><v>1</v></c></row></sheetData>"#
+        ));
+        assert!(
+            matches!(
+                parse_reader(Cursor::new(archive(&parts)?)),
                 Err(Error::Invalid(_))
-            ));
-        }
-        Ok(())
-    })
+            ),
+            "{reference}"
+        );
+    }
+    for body in [
+        r#"<sheetData><row r="1"><c r="A1"/><c r="A1"/></row></sheetData>"#,
+        r#"<sheetData><row r="1"/><row r="1"/></sheetData>"#,
+    ] {
+        assert!(matches!(
+            parse_reader(Cursor::new(archive(&fixture(body))?)),
+            Err(Error::Invalid(_))
+        ));
+    }
+    Ok(())
 }
 
 #[test]
 fn rejects_out_of_range_coordinates_and_dimensions() -> TestResult {
-    standard(|| {
-        for body in [
+    // 坐标越界即工作表行/列限额超限，0.22 起返回类型化的 LimitExceeded
+    for (body, kind, limit, actual) in [
+        (
             r#"<sheetData><row r="10001"/></sheetData>"#,
+            LimitKind::SheetRows,
+            10_000,
+            10_001,
+        ),
+        (
             r#"<sheetData><row r="1"><c r="IW1"/></row></sheetData>"#,
+            LimitKind::SheetColumns,
+            256,
+            257,
+        ),
+        (
             r#"<cols><col min="1" max="257"/></cols>"#,
+            LimitKind::SheetColumns,
+            256,
+            257,
+        ),
+        (
             r#"<mergeCells><mergeCell ref="A1:A10001"/></mergeCells>"#,
-        ] {
-            assert!(
-                matches!(
-                    parse_reader(Cursor::new(archive(&fixture(body))?)),
-                    Err(Error::Limit(_))
-                ),
-                "{body}"
-            );
-        }
-        for body in [
-            r#"<cols><col min="3" max="2"/></cols>"#,
-            r#"<sheetData><row r="1" ht="NaN"/></sheetData>"#,
-            r#"<cols><col min="1" max="2" width="-1"/></cols>"#,
-        ] {
-            assert!(
-                matches!(
-                    parse_reader(Cursor::new(archive(&fixture(body))?)),
-                    Err(Error::Invalid(_))
-                ),
-                "{body}"
-            );
-        }
-        Ok(())
-    })
+            LimitKind::SheetRows,
+            10_000,
+            10_001,
+        ),
+    ] {
+        assert!(
+            matches!(
+                parse_reader(Cursor::new(archive(&fixture(body))?)),
+                Err(Error::LimitExceeded(LimitError {
+                    kind: actual_kind,
+                    limit: actual_limit,
+                    actual: actual_value,
+                })) if actual_kind == kind && actual_limit == limit && actual_value == actual
+            ),
+            "{body}"
+        );
+    }
+    for body in [
+        r#"<cols><col min="3" max="2"/></cols>"#,
+        r#"<sheetData><row r="1" ht="NaN"/></sheetData>"#,
+        r#"<cols><col min="1" max="2" width="-1"/></cols>"#,
+    ] {
+        assert!(
+            matches!(
+                parse_reader(Cursor::new(archive(&fixture(body))?)),
+                Err(Error::Invalid(_))
+            ),
+            "{body}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
 fn rejects_invalid_style_ids_shared_strings_and_numeric_values() -> TestResult {
-    standard(|| {
-        for cell in [
-            r#"<c r="A1" s="999"/>"#,
-            r#"<c r="A1" s="-1"/>"#,
-            r#"<c r="A1" s="x"/>"#,
-            r#"<c r="A1" t="s"><v>999</v></c>"#,
-            r#"<c r="A1" t="s"><v>-1</v></c>"#,
-            r#"<c r="A1" t="b"><v>2</v></c>"#,
-            r#"<c r="A1"><v>NaN</v></c>"#,
-            r#"<c r="A1"><v>1e999</v></c>"#,
-        ] {
-            let parts = fixture(&format!(
-                r#"<sheetData><row r="1">{cell}</row></sheetData>"#
-            ));
-            assert!(
-                matches!(
-                    parse_reader(Cursor::new(archive(&parts)?)),
-                    Err(Error::Invalid(_))
-                ),
-                "{cell}"
-            );
-        }
-        for attribute in ["fontId", "fillId", "borderId", "xfId"] {
-            let mut parts = fixture("<sheetData/>");
-            replace(
-                &mut parts,
-                "xl/styles.xml",
-                &format!(r#"<styleSheet><cellXfs><xf {attribute}="999"/></cellXfs></styleSheet>"#),
-            );
-            assert!(
-                matches!(
-                    parse_reader(Cursor::new(archive(&parts)?)),
-                    Err(Error::Invalid(_))
-                ),
-                "{attribute}"
-            );
-        }
-        Ok(())
-    })
+    for cell in [
+        r#"<c r="A1" s="999"/>"#,
+        r#"<c r="A1" s="-1"/>"#,
+        r#"<c r="A1" s="x"/>"#,
+        r#"<c r="A1" t="s"><v>999</v></c>"#,
+        r#"<c r="A1" t="s"><v>-1</v></c>"#,
+        r#"<c r="A1" t="b"><v>2</v></c>"#,
+        r#"<c r="A1"><v>NaN</v></c>"#,
+        r#"<c r="A1"><v>1e999</v></c>"#,
+    ] {
+        let parts = fixture(&format!(
+            r#"<sheetData><row r="1">{cell}</row></sheetData>"#
+        ));
+        assert!(
+            matches!(
+                parse_reader(Cursor::new(archive(&parts)?)),
+                Err(Error::Invalid(_))
+            ),
+            "{cell}"
+        );
+    }
+    for attribute in ["fontId", "fillId", "borderId", "xfId"] {
+        let mut parts = fixture("<sheetData/>");
+        replace(
+            &mut parts,
+            "xl/styles.xml",
+            &format!(r#"<styleSheet><cellXfs><xf {attribute}="999"/></cellXfs></styleSheet>"#),
+        );
+        assert!(
+            matches!(
+                parse_reader(Cursor::new(archive(&parts)?)),
+                Err(Error::Invalid(_))
+            ),
+            "{attribute}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
 fn rejects_malformed_reversed_and_overlapping_merges() -> TestResult {
-    standard(|| {
-        for ranges in [
-            r#"<mergeCell ref="A1"/>"#,
-            r#"<mergeCell ref="B2:A1"/>"#,
-            r#"<mergeCell ref="A1:B2:C3"/>"#,
-            r#"<mergeCell ref="A1:B2"/><mergeCell ref="B2:D3"/>"#,
-            r#"<mergeCell ref="$A$1:$B$2"/>"#,
-        ] {
-            let parts = fixture(&format!("<mergeCells>{ranges}</mergeCells>"));
-            assert!(
-                matches!(
-                    parse_reader(Cursor::new(archive(&parts)?)),
-                    Err(Error::Invalid(_))
-                ),
-                "{ranges}"
-            );
-        }
-        Ok(())
-    })
+    for ranges in [
+        r#"<mergeCell ref="A1"/>"#,
+        r#"<mergeCell ref="B2:A1"/>"#,
+        r#"<mergeCell ref="A1:B2:C3"/>"#,
+        r#"<mergeCell ref="A1:B2"/><mergeCell ref="B2:D3"/>"#,
+        r#"<mergeCell ref="$A$1:$B$2"/>"#,
+    ] {
+        let parts = fixture(&format!("<mergeCells>{ranges}</mergeCells>"));
+        assert!(
+            matches!(
+                parse_reader(Cursor::new(archive(&parts)?)),
+                Err(Error::Invalid(_))
+            ),
+            "{ranges}"
+        );
+    }
+    Ok(())
 }

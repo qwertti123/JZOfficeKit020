@@ -127,11 +127,7 @@ fn metadata_and_first_viewport_ignore_full_parse_count_limits() -> TestResult {
         ),
     );
     let bytes = archive(&parts)?;
-    // 上限随档案放大，固定到标准档案验证完整解析仍会拦截超限页数
-    assert!(jz_office_core::with_profile(
-        jz_office_core::Profile::Standard,
-        || { parse_reader_scoped(Cursor::new(bytes.clone()), Scope::Full).is_err() }
-    ));
+    assert!(parse_reader_scoped(Cursor::new(bytes.clone()), Scope::Full).is_err());
     let viewport = parse_reader_scoped(Cursor::new(bytes.clone()), Scope::FirstViewport)?;
     assert_eq!(viewport.pages.len(), 1);
     let temporary = TemporaryFile::new("slides.bin", &bytes)?;
@@ -151,11 +147,7 @@ fn metadata_and_first_viewport_ignore_full_parse_count_limits() -> TestResult {
         ),
     );
     let bytes = archive(&parts)?;
-    // 上限随档案放大，固定到标准档案验证完整解析仍会拦截超限页数
-    assert!(jz_office_core::with_profile(
-        jz_office_core::Profile::Standard,
-        || { parse_reader_scoped(Cursor::new(bytes.clone()), Scope::Full).is_err() }
-    ));
+    assert!(parse_reader_scoped(Cursor::new(bytes.clone()), Scope::Full).is_err());
     let viewport = parse_reader_scoped(Cursor::new(bytes.clone()), Scope::FirstViewport)?;
     assert_eq!(viewport.sheets.len(), 33);
     assert!(!viewport.sheets[0].cells.is_empty());

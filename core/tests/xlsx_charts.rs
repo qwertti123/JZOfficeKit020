@@ -194,33 +194,30 @@ fn missing_or_external_chart_parts_are_omitted_with_a_warning() -> TestResult {
 
 #[test]
 fn invalid_or_oversized_anchors_do_not_inflate_sheet_extents() -> TestResult {
-    // 这些边界按标准档案的列上限（256）设计，固定档案后验证
-    jz_office_core::with_profile(jz_office_core::Profile::Standard, || {
-        // 1) inverted twoCellAnchor (row 500 -> row 1) must be omitted without growing to 501 rows
-        let inverted = drawing(&format!(
-            r#"<xdr:twoCellAnchor><xdr:from><xdr:col>50</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>500</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>{}<xdr:clientData/></xdr:twoCellAnchor>"#,
-            graphic_frame()
-        ));
-        let document = parse(&inverted)?;
-        assert!(document.sheets[0].elements.is_empty());
-        assert_eq!(document.sheets[0].row_heights.len(), 2);
-        assert_eq!(document.sheets[0].column_widths.len(), 1);
+    // 1) inverted twoCellAnchor (row 500 -> row 1) must be omitted without growing to 501 rows
+    let inverted = drawing(&format!(
+        r#"<xdr:twoCellAnchor><xdr:from><xdr:col>50</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>500</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>{}<xdr:clientData/></xdr:twoCellAnchor>"#,
+        graphic_frame()
+    ));
+    let document = parse(&inverted)?;
+    assert!(document.sheets[0].elements.is_empty());
+    assert_eq!(document.sheets[0].row_heights.len(), 2);
+    assert_eq!(document.sheets[0].column_widths.len(), 1);
 
-        // 2) absoluteAnchor exceeding MAX_COLUMNS must be omitted without bloating column_widths to 256
-        let oversized_abs = drawing(&format!(
-            r#"<xdr:absoluteAnchor><xdr:pos x="127000000" y="0"/><xdr:ext cx="190500000" cy="1270000"/>{}<xdr:clientData/></xdr:absoluteAnchor>"#,
-            graphic_frame()
-        ));
-        let document = parse(&oversized_abs)?;
-        assert!(document.sheets[0].elements.is_empty());
-        assert_eq!(document.sheets[0].row_heights.len(), 2);
-        assert_eq!(document.sheets[0].column_widths.len(), 1);
-        assert!(document
-            .warnings
-            .iter()
-            .any(|w| w.contains("invalid or empty anchors")));
-        Ok(())
-    })
+    // 2) absoluteAnchor exceeding MAX_COLUMNS must be omitted without bloating column_widths to 256
+    let oversized_abs = drawing(&format!(
+        r#"<xdr:absoluteAnchor><xdr:pos x="127000000" y="0"/><xdr:ext cx="190500000" cy="1270000"/>{}<xdr:clientData/></xdr:absoluteAnchor>"#,
+        graphic_frame()
+    ));
+    let document = parse(&oversized_abs)?;
+    assert!(document.sheets[0].elements.is_empty());
+    assert_eq!(document.sheets[0].row_heights.len(), 2);
+    assert_eq!(document.sheets[0].column_widths.len(), 1);
+    assert!(document
+        .warnings
+        .iter()
+        .any(|w| w.contains("invalid or empty anchors")));
+    Ok(())
 }
 
 #[test]
@@ -242,40 +239,38 @@ fn non_chart_drawings_warn_and_alternate_content_charts_render() -> TestResult {
 
 #[test]
 fn enforces_sheet_chart_count_and_workbook_element_budgets() -> TestResult {
-    jz_office_core::with_profile(jz_office_core::Profile::Standard, || {
-        // 1) 单工作表超过 128 张图表必须拒绝
-        let too_many_charts = drawing(&two_cell_anchor().repeat(129));
-        assert!(matches!(
-            parse_reader(Cursor::new(archive(&parts(&too_many_charts))?)),
-            Err(Error::Limit(_))
-        ));
+    // 1) 单工作表超过 128 张图表必须拒绝
+    let too_many_charts = drawing(&two_cell_anchor().repeat(129));
+    assert!(matches!(
+        parse_reader(Cursor::new(archive(&parts(&too_many_charts))?)),
+        Err(Error::Limit("XLSX worksheet exceeds 128 charts"))
+    ));
 
-        // 2) 工作簿级 5000 元素预算（多表累计）
-        let single_count = parse(&drawing(&two_cell_anchor()))?.sheets[0]
-            .elements
-            .len();
-        assert!(single_count > 10);
-        // 用多张工作表复用同一 worksheet 与 drawing（每表 <= 128 张图表）触发跨表累计 5000 元素上限
-        let sheet_count = (5000 / (single_count * 128)) + 2;
-        assert!(sheet_count <= 32);
-        let charts_per_sheet = (5000 / (single_count * sheet_count)) + 1;
-        assert!(charts_per_sheet <= 128);
-        let mut parts = parts(&drawing(&two_cell_anchor().repeat(charts_per_sheet)));
-        let sheets_xml = (1..=sheet_count)
-            .map(|i| format!(r#"<sheet name="S{i}" sheetId="{i}" r:id="rSheet"/>"#))
-            .collect::<String>();
-        let wb_idx = parts
-            .iter()
-            .position(|(n, _)| *n == "xl/workbook.xml")
-            .ok_or("missing xl/workbook.xml")?;
-        parts[wb_idx].1 = format!(
+    // 2) 工作簿级 5000 元素预算（多表累计）
+    let single_count = parse(&drawing(&two_cell_anchor()))?.sheets[0]
+        .elements
+        .len();
+    assert!(single_count > 10);
+    // 用多张工作表复用同一 worksheet 与 drawing（每表 <= 128 张图表）触发跨表累计 5000 元素上限
+    let sheet_count = (5000 / (single_count * 128)) + 2;
+    assert!(sheet_count <= 32);
+    let charts_per_sheet = (5000 / (single_count * sheet_count)) + 1;
+    assert!(charts_per_sheet <= 128);
+    let mut parts = parts(&drawing(&two_cell_anchor().repeat(charts_per_sheet)));
+    let sheets_xml = (1..=sheet_count)
+        .map(|i| format!(r#"<sheet name="S{i}" sheetId="{i}" r:id="rSheet"/>"#))
+        .collect::<String>();
+    let wb_idx = parts
+        .iter()
+        .position(|(n, _)| *n == "xl/workbook.xml")
+        .ok_or("missing xl/workbook.xml")?;
+    parts[wb_idx].1 = format!(
         r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>{sheets_xml}</sheets></workbook>"#
     )
     .into_bytes();
-        assert!(matches!(
-            parse_reader(Cursor::new(archive(&parts)?)),
-            Err(Error::Limit(_))
-        ));
-        Ok(())
-    })
+    assert!(matches!(
+        parse_reader(Cursor::new(archive(&parts)?)),
+        Err(Error::Limit("XLSX exceeds 5000 drawing elements"))
+    ));
+    Ok(())
 }

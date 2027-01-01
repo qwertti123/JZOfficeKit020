@@ -52,7 +52,7 @@ final class MetadataDecoder {
                     case "sheetNames":
                         c.beginArray();
                         while (c.hasNext()) {
-                            if (names.size() >= OfficeLimits.maxSheets()) throw new IllegalArgumentException("Too many sheet names");
+                            if (names.size() >= 32) throw new IllegalArgumentException("Too many sheet names");
                             names.add(c.nextString());
                         }
                         c.endArray();

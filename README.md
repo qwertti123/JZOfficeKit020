@@ -6,22 +6,22 @@
 
 底层共用 Rust 解析核心 `jz-office-core`，平台层使用原生组件与 Canvas 排版绘制，不依赖服务端转换、WebView、外部 Office 应用或内置字体。Android 端另提供可选的 `viewer-online` 模块，支持在线文档下载与缓存管理。
 
-当前最新版本为 **0.20.0**，详细变更记录见 [CHANGELOG](CHANGELOG.md)，开发、测试与发布规范见 [AGENT.md](AGENT.md)。
+当前最新版本为 **0.21.1**，详细变更记录见 [CHANGELOG](CHANGELOG.md)，开发、测试与发布规范见 [AGENT.md](AGENT.md)。
 
-- **GitHub Release**：[v0.20.0 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.20.0)
-- **Maven Central (Android)**：[io.github.donglua.office:viewer](https://central.sonatype.com/artifact/io.github.donglua.office/viewer/0.20.0) / [viewer-online](https://central.sonatype.com/artifact/io.github.donglua.office/viewer-online/0.20.0)
-- **OHPM (HarmonyOS NEXT)**：`@jzdy/office`（`0.20.0`）
+- **GitHub Release**：[v0.21.1 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.21.1)
+- **Maven Central (Android)**：[io.github.donglua.office:viewer](https://central.sonatype.com/artifact/io.github.donglua.office/viewer/0.21.1) / [viewer-online](https://central.sonatype.com/artifact/io.github.donglua.office/viewer-online/0.21.1)
+- **OHPM (HarmonyOS NEXT)**：`@jzdy/office`（`0.21.1`）
 
 ## 产物体积
 
-以下为 `0.20.0` Release 构建产物的实际大小（1 KiB = 1024 字节）：
+以下为 `0.21.1` Release 构建产物的实际大小（1 KiB = 1024 字节）：
 
 | 平台 | 产物 | 文件大小 | 说明 |
 | --- | --- | --- | --- |
-| Android | `viewer-0.20.0.aar` | **约 1303 KiB** | DOCX / PPTX / XLSX / CSV / TSV 核心预览，含 `arm64-v8a` 与 `armeabi-v7a` |
-| Android | `viewer-online-0.20.0.aar` | **约 22.2 KiB** | 可选的在线下载与缓存模块，配合 `viewer` 使用，零额外网络库依赖 |
-| HarmonyOS | `jzdy-office-0.20.0.har` | **约 1584 KiB** | 鸿蒙 NEXT 核心预览 HAR（`@jzdy/office`），含 `arm64-v8a` 与 `x86_64` |
-| macOS | `CJZOffice-0.20.0.xcframework.zip` | **约 2.1 MiB** | macOS 原生核心 XCFramework，含 `arm64`（Apple Silicon）与 `x86_64`（Intel）双架构静态库 |
+| Android | `viewer-0.21.1.aar` | **约 1311 KiB** | DOCX / PPTX / XLSX / CSV / TSV 核心预览，含 `arm64-v8a` 与 `armeabi-v7a` |
+| Android | `viewer-online-0.21.1.aar` | **约 22.2 KiB** | 可选的在线下载与缓存模块，配合 `viewer` 使用，零额外网络库依赖 |
+| HarmonyOS | `jzdy-office-0.21.1.har` | **约 1597 KiB** | 鸿蒙 NEXT 核心预览 HAR（`@jzdy/office`），含 `arm64-v8a` 与 `x86_64` |
+| macOS | `CJZOffice-0.21.1.xcframework.zip` | **约 2.2 MiB** | macOS 原生核心 XCFramework，含 `arm64`（Apple Silicon）与 `x86_64`（Intel）双架构静态库 |
 
 产物均不打包字体或演示样例。实际接入后的应用体积增量受 ABI 过滤、R8/混淆及打包配置影响。
 
@@ -53,10 +53,10 @@ Demo 内置综合样例的真机预览效果（点击可查看大图）：
 | **XLSX** | 多工作表切换、行列标题、冻结窗格（按行列锁定表头，含视口比例保护与冻结分割线）、**单元格与区域选择复制（TSV）**、**单元格外部与跨表跳转超链接（`#sheet:<name>[!<cell>]`）**、双向平滑滚动与缩放、合并单元格、行高列宽、字体/填充/边框/对齐/缩进/自动换行/自动缩字（未启用换行时）、自定义索引调色板与 `tint` 明暗色、多段数字格式（正/负/零/文本、百分比、日期、区域标签剥离）、货币与区域货币标签（`$#,##0.00`、`[$¥-804]#,##0.00`、`[$USD] 0.00`，内置 `numFmtId 5..=8`）、会计格式（`numFmtId 37..=44`，含 `_(* #,##0_)` 的下划线留白与 `*` 填充符）、单位字面量（`0" kg"`、`0"万元"`、`0\ 元`）、千分位缩放逗号（`0,`、`#,##0.0,," M"`）、科学计数法（`0.00E+00`、`##0.0E+0`，内置 `numFmtId 11`、`48`）、通用自定义日期时间模板（`yyyy"年"m"月"d"日"`、`yyyy/m/d`、`dddd`/`ddd`、`mmmm`/`mmmmm`、`mm:ss.0`、`AM/PM`、`A/P`、`[h]:mm:ss`，含 `m`/`mm` 的月份与分钟消歧）、`t="d"` ISO 8601 日期单元格（转为序列号后按单元格格式渲染，缺省为 `yyyy-mm-dd` 或 `yyyy-mm-dd hh:mm:ss`，按数值单元格右对齐）、公式缓存值显示、复用共享 DrawingML 图表引擎的内嵌图表（折线、面积、柱/条形、饼/环、散点与雷达图，支持单元格/绝对锚点、主题色和缓存数据）、**工作表浮动图片（`<xdr:pic>`，含 `srcRect` 裁剪、非矩形遮罩裁剪、旋转/翻转与可选外框描边）、DrawingML 形状（`<xdr:sp>`，26 种预设几何与自定义路径、纯色/渐变填充、文本框默认 11 pt 与主题色继承）、连接线（`<xdr:cxnSp>`，虚线描边与箭头端点）与嵌套组合图形（`<xdr:grpSp>`，最多 16 层）** | 不执行公式计算或宏；忽略旧版 VML 批注与表单控件（`<legacyDrawing>`）、嵌入单元格图片（`richData` / `cellimages`）、条件格式、数据透视表和非冻结的自由拆分窗格；富文本合并为单元格普通文字；图表使用缓存值，布局、标记和样式作简化；不支持的图片蒙版几何按矩形绘制，群组翻转与图片平铺/特效不还原；条件比较段（`[>0]`、`[<0]`、`[<=100]`）、分数格式（`# ?/?`、内置 `numFmtId 12..=13`）、非法小数序（`0.#0`）与 DBNum 本土数字（`[DBNum1]`）不解析，此类单元格与非法 ISO 日期文本均保留原值并给出告警 |
 | **CSV / TSV** | 复用 `Kind::XLSX` 表格模型与三端选区复制能力；自动识别 UTF-8（含/不含 BOM）、UTF-16LE/BE（带 BOM）与 GB18030/GBK 编码；支持 Excel `sep=<char>` 指令与 `,` / `;` / `\t` 自动探测（`.tsv` 固定 `\t`）、RFC 4180 引号转义与跨行单元格、前导零编码保留与纯数字右对齐 | 完整解析最多读取 **16 MiB** 原始文本（超出部分截断并告警）；沿用 XLSX 行列/单元格/文本预算限制；不支持多字符分隔符、图表或公式 |
 
-- **旧版二进制格式（预览支持）**：`.doc`、`.xls`、`.ppt` 通过内置 OLE2 复合文件与 BIFF8 / Word 分片表 / PowerPoint 记录树解析器直接预览，渲染为纯文本 / 近似表格 / 简化版式；不支持宏、加密与旧版二进制回写（编辑请先另存为 OOXML）。
+- **不支持旧版二进制格式**：`.doc`、`.ppt`、`.xls` 需先转换为 `.docx`、`.pptx`、`.xlsx`（仅修改文件扩展名无效）。
 - **文本选择与复制（Android / HarmonyOS NEXT / macOS）**：DOCX 与 PPTX 正文支持长按选词、拖拽手柄扩选、浮动「复制 / 全选」气泡，以及 `selectAll` / `clearSelection` / `hasSelection` / `getSelectedText` / `copySelection` 控制接口。选区可跨块连续，覆盖正文段落、文本框、浮动绕排文本与内嵌表格单元格。
 - **单元格与区域选择复制（Android / HarmonyOS NEXT / macOS）**：XLSX 支持长按（移动端）/ 点击（macOS）选中单元格、拖动或拖拽双角手柄扩选矩形区域，合并单元格自动闭包吸附为完整区域，冻结窗格下高亮按四象限裁剪且外围行列标头联动高亮。`getSelectedText` 与 `copySelection` 输出标准 TSV（同行 `\t`、跨行 `\n`），隐藏行列自动跳过、合并单元格从属位置留空、含制表符/换行/引号的文本按 RFC 4180 转义，可直接粘贴到 Excel / WPS / 飞书表格。相同五个控制接口在 XLSX 下同样可用，`selectAll` 选中整表可见数据区。
-- **不支持加密文档与 ZIP64/分卷压缩包**；本分支只做只读预览 + 文档内检索，段落文字编辑接口已从 Android 层移除（`core/src/edit.rs` 保留但不再对外暴露）。
+- **不支持加密文档、ZIP64/分卷压缩包及文档编辑**。
 - **未支持内容提示**：解析过程中识别到的省略项通过 `Info.warnings` 返回。
 
 ## Android 接入
@@ -79,14 +79,14 @@ dependencyResolutionManagement {
 ```kotlin
 dependencies {
     // 方式一：仅本地文档预览
-    implementation("io.github.donglua.office:viewer:0.20.0")
+    implementation("io.github.donglua.office:viewer:0.21.1")
 
     // 方式二：包含在线下载与缓存 + 本地预览
-    implementation("io.github.donglua.office:viewer-online:0.20.0")
+    implementation("io.github.donglua.office:viewer-online:0.21.1")
 }
 ```
 
-> 若直接拷贝 Release 附件中的 AAR 到本地 `libs/`，在线预览需同时引入 `viewer-0.20.0.aar` 和 `viewer-online-0.20.0.aar`。
+> 若直接拷贝 Release 附件中的 AAR 到本地 `libs/`，在线预览需同时引入 `viewer-0.21.1.aar` 和 `viewer-online-0.21.1.aar`。
 
 ### 2. 本地文档预览
 
@@ -214,7 +214,7 @@ ohpm install @jzdy/office
 ```json5
 {
   "dependencies": {
-    "@jzdy/office": "^0.20.0"
+    "@jzdy/office": "^0.21.1"
   }
 }
 ```
@@ -345,9 +345,9 @@ let thumbnail: NSImage = try await OfficeThumbnail.renderAsync(
 
 ## 资源与安全限制
 
-为防止恶意构造文档（如 Zip 炸弹或超长文本）引发内存溢出或主线程卡顿，库内实施了边界控制。自本分支起上限由**限额档案**决定，默认 `Large`（大文件），可切回 `Standard` 复现历史保守边界，或使用 `Extreme` 接近格式理论上限；完整数值见 [docs/LIMITS.md](docs/LIMITS.md)。
+为防止恶意构造文档（如 Zip 炸弹或超长文本）引发内存溢出或主线程卡顿，库内实施了严格的边界控制：
 
-| 维度 | `Standard`（历史默认）上限 |
+| 维度 | 上限阈值 |
 | --- | --- |
 | 输入文件 / 整包解压预算 | 单文件最大 **128 MiB**；ZIP 累计解压预算最大 **256 MiB**，最多 **4096** 个条目 |
 | XML 解析限制 | 单个 XML 最大 **4 MiB**、最多 **60,000** 个节点、最大嵌套深度 **64** 层；拒绝 DTD 与路径穿越 |
@@ -355,8 +355,6 @@ let thumbnail: NSImage = try await OfficeThumbnail.renderAsync(
 | PPTX 内容限制 | 最多 **100** 页，累计最多 **5,000** 个元素/节点/单元格；单图表（折线/面积/柱状/条形/饼/环/散点/雷达/组合图）最多 **8** 系列、**4,096** 数据点 |
 | XLSX 内容限制 | 最多 **32** 张工作表，单表最大 **10,000 行 × 256 列**、**128** 张图表，全表最多 **50,000** 个存储单元格、**5,000** 个绘制元素（图表 / 图片 / 形状 / 连接线 / 形状文本统一计数）、**100,000** 条自定义路径命令、**16** 层组合图形嵌套、**8 MiB** 文本；单元格预览上限 **4,096** 个 UTF-16 码元（超出自动截断并提示） |
 | 图片解码与缓存 | 单个图片部件压缩数据最大 **16 MiB**，最长边上限 **4,096 px**；内存缓存采用 LRU 淘汰（Android 端像素预算约 800 万像素 / 30.5 MiB） |
-
-`Large` 档案下：输入上限 **1 GiB**、解压预算 **2 GiB**、单表最大 **1,048,576 行 × 16,384 列**、全工作簿 **200 万**单元格、**255** 张工作表、DOCX 正文 **30 万**块（超出截断并告警）、PPTX **2,000** 页、检索命中上限 **10 万**条、单元格预览 **32,768** 码元。上限同时由 Rust 核心与平台层解码器校验，二者必须使用同一档案 —— 通过 `OfficeLimits.setProfile(...)` 与 JNI 的 `parseWithProfile(path, profile)` 同步切换。
 
 ## 仓库结构与本地构建
 

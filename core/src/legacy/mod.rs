@@ -51,8 +51,8 @@ pub(crate) fn has_legacy_signature(reader: &mut (impl Read + Seek)) -> Result<bo
 }
 
 /// 读取整个文件（受输入上限约束）后解析旧版文档
-pub(crate) fn parse_file_path(path: &Path, scope: crate::Scope) -> Result<Document> {
-    let bytes = read_file(path)?;
+pub(crate) fn parse_file_path(path: &Path, scope: crate::Scope, limits: limits::ParseLimits) -> Result<Document> {
+    let bytes = read_file_with_limit(path, limits.max_input_bytes)?;
     parse(bytes, path, scope)
 }
 
@@ -63,7 +63,10 @@ pub(crate) fn metadata_path(path: &Path) -> Result<Metadata> {
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>> {
-    let limit = limits::current().max_input_bytes;
+    read_file_with_limit(path, limits::ParseLimits::default().max_input_bytes)
+}
+
+fn read_file_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
@@ -164,5 +167,23 @@ fn detect(compound: &Compound, path: &Path) -> Result<LegacyFormat> {
         _ => Err(Error::Invalid(
             "Unsupported legacy compound document (expected DOC, XLS or PPT)",
         )),
+    }
+}
+
+// Legacy parsers use bounded budgets independently of the OOXML package limits.
+struct LegacyBudget {
+    max_sheets: usize, max_shared_strings: usize, max_rows: usize,
+    max_columns: usize, max_cells: usize, max_merges: usize,
+    max_slides: usize, max_docx_blocks: usize, max_text_bytes: usize,
+    max_part_bytes: u64,
+}
+fn budget() -> LegacyBudget {
+    let limits = limits::ParseLimits::default();
+    LegacyBudget {
+        max_sheets: 1024, max_shared_strings: 1_000_000,
+        max_rows: limits.max_sheet_rows as usize, max_columns: limits.max_sheet_columns as usize,
+        max_cells: 1_000_000, max_merges: 100_000, max_slides: 10_000,
+        max_docx_blocks: 100_000, max_text_bytes: 16 * 1024 * 1024,
+        max_part_bytes: limits.max_input_bytes,
     }
 }

@@ -1,4 +1,4 @@
-pub use crate::spreadsheet::{Cell, CellRange, CellStyle, Sheet};
+pub use crate::spreadsheet::{Cell, CellCf, CellRange, CellStyle, CfIcon, DataBar, Sheet};
 use serde::Serialize;
 
 /// 当前跨语言模型版本，需与 Android `DocumentDecoder` 及鸿蒙 `NativeCore` / `OfficeModel` 的校验值同步
@@ -112,6 +112,44 @@ impl WrapMode {
     #[must_use]
     pub const fn is_inline(&self) -> bool {
         matches!(self, Self::Inline)
+    }
+}
+
+/// DOCX 浮动锚点的水平定位参照模式（保持 schemaVersion = 9 的可选增强字段）
+#[derive(Debug, Clone, Copy, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AnchorHRelative {
+    /// `x` 已换算为页面坐标（默认值，不序列化）
+    #[default]
+    Page,
+    /// `x` 为相对锚点字符行内 X 位置的偏移（pt，可为负）
+    Character,
+}
+
+impl AnchorHRelative {
+    #[must_use]
+    pub const fn is_page(&self) -> bool {
+        matches!(self, Self::Page)
+    }
+}
+
+/// DOCX 浮动锚点的垂直定位参照模式（保持 schemaVersion = 9 的可选增强字段）
+#[derive(Debug, Clone, Copy, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AnchorVRelative {
+    /// `y` 为相对锚点段落顶部的偏移（pt，可为负；默认值，不序列化）
+    #[default]
+    Paragraph,
+    /// `y` 为相对页面顶部的绝对坐标（pt，可为负）
+    Page,
+    /// `y` 为相对锚点字符所在行顶部的偏移（pt，可为负）
+    Line,
+}
+
+impl AnchorVRelative {
+    #[must_use]
+    pub const fn is_paragraph(&self) -> bool {
+        matches!(self, Self::Paragraph)
     }
 }
 
@@ -230,9 +268,6 @@ pub struct Document {
     /// DOCX 正文大纲目录（来自 `Heading 1~6` / `w:outlineLvl`），为空时不序列化
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub outline: Vec<OutlineItem>,
-    /// 可编辑部件的 ZIP 内路径（下标与 `SourceSpan.part` 对应），为空时不序列化
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub source_parts: Vec<String>,
 }
 
 /// DOCX 大纲目录项（跨平台 JSON 协议，字段采用 camelCase）
@@ -268,7 +303,6 @@ impl Document {
             margin_left: 0.0,
             margin_right: 0.0,
             outline: Vec::new(),
-            source_parts: Vec::new(),
         }
     }
 
@@ -279,13 +313,48 @@ impl Document {
     }
 
     /// 在当前文档模型中执行大小写不敏感的全文检索
+    #[cfg(feature = "search")]
     #[must_use]
     pub fn search(&self, query: &str) -> Vec<SearchMatch> {
         crate::search::search_document(self, query)
     }
+
+    /// 以指定选项（大小写敏感 / 整词）在本文档模型中全文检索
+    #[cfg(feature = "search")]
+    pub fn search_with_options(
+        &self,
+        query: &str,
+        options: crate::search::SearchOptions,
+    ) -> Vec<SearchMatch> {
+        crate::search::search_document_with_options(self, query, options)
+    }
+}
+
+/// DOCX 文本区域。页眉、正文、页脚在文档模型中是三个独立块列表，
+/// 批注锚点仅凭合并流序号无法还原区域归属，故单独声明。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TextRegion {
+    /// 页眉块列表（`headerBlocks`）
+    Header,
+    /// 正文块列表（`blocks`）
+    Body,
+    /// 页脚块列表（`footerBlocks`）
+    Footer,
 }
 
 /// 全文检索单条命中结果（跨平台 JSON 协议，字段采用 camelCase）
+///
+/// 语义位置契约（0.23 批注锚点直接复用本结构定位，不得另建一套坐标）：
+/// 一条命中由「页/工作表序号 + 元素定位 + 段落序号 + 字符区间」唯一定位到
+/// 段落文本区间，不依赖页码与几何矩形——
+/// - DOCX：`region` 指明页眉/正文/页脚，`block_index` 为该区域块列表内序号，
+///   `element_index` 为三区合并流序号（与平台层既有高亮协议一致，两者互为换算）；
+/// - PPTX：`page_index` 为幻灯片序号，`element_index` 为该页形状序号；
+/// - XLSX：`page_index` 为工作表序号，`row`/`column` 为单元格坐标；
+/// - `start_char`/`end_char` 是命中在渲染段落文本（含 bullet 前缀）中的
+///   UTF-16 码元区间，与平台层渲染文本的高亮坐标系一致，锚点存取同一区间
+///   即可在重新解析后稳定重定位。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchMatch {
@@ -293,6 +362,12 @@ pub struct SearchMatch {
     pub page_index: u32,
     /// 元素索引（0-based：DOCX 为 headerBlocks + blocks + footerBlocks 合并流序号，PPTX 为 page.elements 序号，XLSX 为 sheet.cells 序号）
     pub element_index: u32,
+    /// 文本区域（仅 DOCX 存在；PPTX 与 XLSX 省略此字段）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<TextRegion>,
+    /// 区域内块序号（0-based，仅 DOCX 存在，与 `region` 成对出现）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_index: Option<u32>,
     /// 段落索引（0-based：普通文本块在 element.paragraphs 中的序号，表格单元格在 rows[row][column] 中的序号，XLSX 固定为 0）
     pub paragraph_index: u32,
     /// 表格或电子表格中的行号（0-based，仅 TABLE 元素与 XLSX 单元格存在）
@@ -393,6 +468,15 @@ pub struct Element {
     pub dist_left: f32,
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub dist_right: f32,
+    /// DOCX 浮动锚点水平参照模式（默认 Page 表示 `x` 已为页面坐标，不序列化）
+    #[serde(skip_serializing_if = "AnchorHRelative::is_page")]
+    pub anchor_h_relative: AnchorHRelative,
+    /// DOCX 浮动锚点垂直参照模式（默认 Paragraph 表示 `y` 相对锚点段落顶部，不序列化）
+    #[serde(skip_serializing_if = "AnchorVRelative::is_paragraph")]
+    pub anchor_v_relative: AnchorVRelative,
+    /// DOCX 浮动锚点在紧随其后的锚点段落中的 UTF-16 字符偏移（仅按字符/行相对定位时写入）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor_char_offset: Option<u32>,
     /// 元素级超链接目标（外部白名单 URL 或 `#slide:` / `#block:` / `#sheet:` 内部跳转）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
@@ -441,6 +525,9 @@ impl Default for Element {
             dist_bottom: 0.0,
             dist_left: 0.0,
             dist_right: 0.0,
+            anchor_h_relative: AnchorHRelative::Page,
+            anchor_v_relative: AnchorVRelative::Paragraph,
+            anchor_char_offset: None,
             link: None,
             page_break_before: false,
         }
@@ -479,18 +566,6 @@ pub struct Paragraph {
     pub border_right: u32,
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub border_width: f32,
-    /// 段落在源 XML 中的字节区间（编辑功能回写用），只读预览时可忽略
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<SourceSpan>,
-}
-
-/// 编辑定位信息：`part` 是 `Document.source_parts` 的下标，`start`/`end` 是 UTF-8 字节区间
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SourceSpan {
-    pub part: u16,
-    pub start: u32,
-    pub end: u32,
 }
 
 impl Default for Paragraph {
@@ -515,7 +590,6 @@ impl Default for Paragraph {
             border_left: 0,
             border_right: 0,
             border_width: 0.0,
-            source: None,
         }
     }
 }

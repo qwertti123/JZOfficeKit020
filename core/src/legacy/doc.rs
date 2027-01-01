@@ -8,7 +8,6 @@
 //! 因此渲染、搜索、复制、编辑等能力与 DOCX 完全一致。
 
 use crate::legacy::cfb::Compound;
-use crate::limits;
 use crate::model::{Document, Element, Kind, Paragraph, Run};
 use crate::{Error, Result};
 
@@ -47,7 +46,7 @@ pub(crate) fn parse(compound: &Compound, scope: crate::Scope) -> Result<Document
     };
 
     let content_width = (PAGE_WIDTH - MARGIN * 2.0).max(1.0);
-    let max_blocks = limits::current().max_docx_blocks;
+    let max_blocks = super::budget().max_docx_blocks;
     let mut truncated = false;
     for paragraph in split_paragraphs(&text) {
         if document.blocks.len() >= max_blocks {
@@ -152,7 +151,7 @@ fn pieces_to_text(word: &[u8], plc: &[u8]) -> Result<String> {
     }
     let count = (plc.len() - 4) / 12;
     let mut text = String::new();
-    let max_bytes = limits::current().max_text_bytes as u64;
+    let max_bytes = super::budget().max_text_bytes as u64;
     for index in 0..count {
         let cp_start = read_u32(plc, index * 4)?;
         let cp_end = read_u32(plc, (index + 1) * 4)?;

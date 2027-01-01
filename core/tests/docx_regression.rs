@@ -265,12 +265,12 @@ fn header_blocks_stop_at_the_platform_section_limit() -> TestResult {
     let mut parts = docx::parts();
     replace(&mut parts, "word/header1.xml", &header);
 
-    // 标准档案仍严格报错，放大档案改为截断并给出警告
-    let bytes = archive(&parts)?;
-    let error = jz_office_core::with_profile(jz_office_core::Profile::Standard, || {
-        parse_reader(Cursor::new(bytes))
-    });
-    assert!(matches!(error, Err(Error::Limit(_))));
+    let error = parse_reader(Cursor::new(archive(&parts)?));
+
+    assert!(matches!(
+        error,
+        Err(Error::Limit("DOCX header/footer exceeds 500 blocks"))
+    ));
     Ok(())
 }
 

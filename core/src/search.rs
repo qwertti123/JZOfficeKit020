@@ -1,6 +1,6 @@
-use crate::limits;
 use crate::model::{
     Cell, CellRange, Document, Element, ElementType, Kind, Paragraph, SearchMatch, Sheet,
+    TextRegion,
 };
 use crate::{Error, Result};
 use std::collections::VecDeque;
@@ -9,34 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
-/// 兼容常量：标准档案下单次全文检索返回的命中条数上限。
-/// 实际生效的上限取自 [`crate::limits`]，大文件档案默认为 10 万条。
+/// 单次全文检索返回的最大命中条数上限，防止超短词在巨型文档中产生过大 JSON 载荷
 pub const MAX_SEARCH_MATCHES: usize = 1_000;
-
-/// 检索选项。
-///
-/// 默认值与历史行为一致：忽略大小写、子串匹配、命中条数取当前档案上限。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SearchOptions {
-    /// 是否区分大小写
-    pub case_sensitive: bool,
-    /// 是否只匹配完整单词（匹配点前后不能是字母、数字或下划线；对中日韩文本退化为子串匹配）
-    pub whole_word: bool,
-    /// 命中条数上限；0 表示使用当前限额档案的默认上限
-    pub max_matches: usize,
-}
-
-impl SearchOptions {
-    /// 本次检索实际生效的命中条数上限
-    #[must_use]
-    pub fn limit(&self) -> usize {
-        if self.max_matches == 0 {
-            limits::current().max_search_matches
-        } else {
-            self.max_matches
-        }
-    }
-}
 
 /// 进程内最多保留的全文检索索引数量。
 pub const MAX_CACHED_SEARCH_INDEXES: usize = 4;
@@ -47,14 +21,26 @@ pub const MAX_CACHED_SEARCH_INDEX_ENTRIES: usize = 100_000;
 const SNIPPET_CONTEXT_CHARS: usize = 20;
 const SNIPPET_MATCH_MAX_CHARS: usize = 60;
 
+/// 全文检索选项。默认与历史行为一致：不区分大小写、子串匹配。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    /// `true` 时按原样大小写匹配；默认忽略大小写
+    pub case_sensitive: bool,
+    /// `true` 时只接受整词命中：命中两侧不得紧邻文字字符
+    /// （字母、数字、下划线或汉字等 `char::is_alphanumeric` 字符）
+    pub whole_word: bool,
+}
+
 #[derive(Debug, Clone)]
-struct SearchEntry {
-    page_index: u32,
-    element_index: u32,
-    paragraph_index: u32,
-    row: Option<u32>,
-    column: Option<u32>,
-    text: String,
+pub(crate) struct SearchEntry {
+    pub(crate) page_index: u32,
+    pub(crate) element_index: u32,
+    pub(crate) region: Option<TextRegion>,
+    pub(crate) block_index: Option<u32>,
+    pub(crate) paragraph_index: u32,
+    pub(crate) row: Option<u32>,
+    pub(crate) column: Option<u32>,
+    pub(crate) text: String,
 }
 
 /// 预提取的轻量级文档纯文本检索索引
@@ -112,9 +98,9 @@ fn store_in_cache(
     modified: Option<SystemTime>,
     index: Arc<SearchIndex>,
 ) {
-    let byte_budget = index_budget_bytes();
-    let entry_budget = index_budget_entries();
-    if index.text_bytes > byte_budget || index.entries.len() > entry_budget {
+    if index.text_bytes > MAX_CACHED_SEARCH_INDEX_BYTES
+        || index.entries.len() > MAX_CACHED_SEARCH_INDEX_ENTRIES
+    {
         return;
     }
     if let Ok(mut cache) = get_cache().lock() {
@@ -127,7 +113,7 @@ fn store_in_cache(
         cache.entries.retain(|item| item.path != canonical);
         cache.text_bytes = cache.text_bytes.saturating_sub(replaced_bytes);
         while cache.entries.len() >= MAX_CACHED_SEARCH_INDEXES
-            || cache.text_bytes.saturating_add(index.text_bytes) > byte_budget
+            || cache.text_bytes.saturating_add(index.text_bytes) > MAX_CACHED_SEARCH_INDEX_BYTES
         {
             let Some(item) = cache.entries.pop_front() else {
                 break;
@@ -142,19 +128,6 @@ fn store_in_cache(
             index,
         }));
     }
-}
-
-/// 检索索引缓存允许占用的文本字节：标准档案固定 16 MiB，大文件档案随文本预算放大到 64 MiB
-fn index_budget_bytes() -> usize {
-    let budget = limits::current().max_text_bytes.min(64 * 1024 * 1024);
-    budget.max(MAX_CACHED_SEARCH_INDEX_BYTES)
-}
-
-/// 检索索引缓存的条目上限：随文档块预算放大，保证数万段文档也能建立索引
-fn index_budget_entries() -> usize {
-    limits::current()
-        .max_docx_blocks
-        .max(MAX_CACHED_SEARCH_INDEX_ENTRIES)
 }
 
 fn get_or_build_index(path: &Path) -> Result<Arc<SearchIndex>> {
@@ -205,7 +178,7 @@ pub fn search_document(document: &Document, query: &str) -> Vec<SearchMatch> {
     search_document_with_options(document, query, SearchOptions::default())
 }
 
-/// 在已解析的 `Document` 内存模型中按指定选项执行全文检索
+/// 以指定选项在已解析的 `Document` 内存模型中执行全文检索
 #[must_use]
 pub fn search_document_with_options(
     document: &Document,
@@ -215,7 +188,7 @@ pub fn search_document_with_options(
     if query.is_empty() {
         return Vec::new();
     }
-    SearchIndex::from_document(document).search_with(query, options)
+    SearchIndex::from_document(document).search_with_options(query, options)
 }
 
 /// 在指定路径的文档中执行大小写不敏感的全文检索（首次检索时按需建立轻量文本索引）
@@ -223,7 +196,7 @@ pub fn search_path(path: &Path, query: &str) -> Result<Vec<SearchMatch>> {
     search_path_with_options(path, query, SearchOptions::default())
 }
 
-/// 在指定路径的文档中按指定选项执行全文检索
+/// 以指定选项在指定路径的文档中执行全文检索（索引与选项无关，跨选项复用同一缓存）
 pub fn search_path_with_options(
     path: &Path,
     query: &str,
@@ -233,15 +206,17 @@ pub fn search_path_with_options(
         return Ok(Vec::new());
     }
     let index = get_or_build_index(path)?;
-    Ok(index.search_with(query, options))
+    Ok(index.search_with_options(query, options))
 }
 
 /// 在指定路径的文档中执行全文检索并序列化为 JSON 数组字符串
 pub fn search_path_to_json(path: &Path, query: &str) -> Result<String> {
-    search_path_with_options_to_json(path, query, SearchOptions::default())
+    let matches = search_path(path, query)?;
+    let json = serde_json::to_string(&matches)?;
+    Ok(json)
 }
 
-/// 按指定选项检索并序列化为 JSON 数组字符串
+/// 以指定选项在指定路径的文档中执行全文检索并序列化为 JSON 数组字符串
 pub fn search_path_with_options_to_json(
     path: &Path,
     query: &str,
@@ -253,41 +228,44 @@ pub fn search_path_with_options_to_json(
 }
 
 impl SearchIndex {
-    /// 从 `Document` 提取有序的可检索文本条目（自动过滤被合并覆盖的单元格与隐藏行列）
+    /// 从 `Document` 提取有序的可检索文本条目（自动过滤被合并覆盖的单元格与隐藏行列）。
+    ///
+    /// 条目按 `SearchMatch` 的语义位置契约存储（见 `model::SearchMatch` 文档）：
+    /// DOCX 条目同时记录三区合并流序号与区域 + 区域内块序号，供批注锚点复用。
     #[must_use]
     pub fn from_document(document: &Document) -> Self {
         let mut entries = Vec::new();
         match document.kind {
             Kind::DOCX => {
-                for (elem_idx, element) in document
-                    .header_blocks
-                    .iter()
-                    .chain(&document.blocks)
-                    .chain(&document.footer_blocks)
-                    .enumerate()
-                {
-                    if entries.len() >= index_budget_entries() {
-                        break;
+                let mut merged_index = 0_u32;
+                for (region, blocks) in [
+                    (TextRegion::Header, &document.header_blocks),
+                    (TextRegion::Body, &document.blocks),
+                    (TextRegion::Footer, &document.footer_blocks),
+                ] {
+                    for (block_idx, element) in blocks.iter().enumerate() {
+                        collect_element_entries(
+                            &mut entries,
+                            0,
+                            merged_index,
+                            Some(region),
+                            Some(u32::try_from(block_idx).unwrap_or(u32::MAX)),
+                            element,
+                        );
+                        merged_index = merged_index.saturating_add(1);
                     }
-                    collect_element_entries(
-                        &mut entries,
-                        0,
-                        u32::try_from(elem_idx).unwrap_or(u32::MAX),
-                        element,
-                    );
                 }
             }
             Kind::PPTX => {
                 for (page_idx, page) in document.pages.iter().enumerate() {
                     let page_u32 = u32::try_from(page_idx).unwrap_or(u32::MAX);
                     for (elem_idx, element) in page.elements.iter().enumerate() {
-                        if entries.len() >= index_budget_entries() {
-                            break;
-                        }
                         collect_element_entries(
                             &mut entries,
                             page_u32,
                             u32::try_from(elem_idx).unwrap_or(u32::MAX),
+                            None,
+                            None,
                             element,
                         );
                     }
@@ -295,9 +273,6 @@ impl SearchIndex {
             }
             Kind::XLSX => {
                 for (sheet_idx, sheet) in document.sheets.iter().enumerate() {
-                    if entries.len() >= index_budget_entries() {
-                        break;
-                    }
                     collect_sheet_entries(
                         &mut entries,
                         u32::try_from(sheet_idx).unwrap_or(u32::MAX),
@@ -313,28 +288,29 @@ impl SearchIndex {
         }
     }
 
-    /// 在索引中检索 `query`（忽略大小写），返回当前档案上限内的命中结果
-    #[must_use]
-    pub fn search(&self, query: &str) -> Vec<SearchMatch> {
-        self.search_with(query, SearchOptions::default())
+    /// 供批注锚点模块复用同一份条目遍历，保证锚点定位与检索命中共用一套坐标口径
+    #[cfg(feature = "annotations")]
+    pub(crate) fn entries(&self) -> &[SearchEntry] {
+        &self.entries
     }
 
-    /// 在索引中按指定选项检索 `query`
+    /// 在索引中检索 `query`（忽略大小写），返回最多 `MAX_SEARCH_MATCHES` 条命中结果
     #[must_use]
-    pub fn search_with(&self, query: &str, options: SearchOptions) -> Vec<SearchMatch> {
-        let limit = options.limit();
-        let needle: Vec<char> = if options.case_sensitive {
-            query.chars().collect()
-        } else {
-            query.chars().flat_map(char::to_lowercase).collect()
-        };
-        if needle.is_empty() || limit == 0 {
+    pub fn search(&self, query: &str) -> Vec<SearchMatch> {
+        self.search_with_options(query, SearchOptions::default())
+    }
+
+    /// 以指定选项在索引中检索 `query`，返回最多 `MAX_SEARCH_MATCHES` 条命中结果
+    #[must_use]
+    pub fn search_with_options(&self, query: &str, options: SearchOptions) -> Vec<SearchMatch> {
+        let needle = Needle::new(query, options.case_sensitive);
+        if needle.is_empty() {
             return Vec::new();
         }
         let mut matches = Vec::new();
         for entry in &self.entries {
-            search_in_entry(entry, &needle, options, limit, &mut matches);
-            if matches.len() >= limit {
+            search_in_entry(entry, &needle, options, &mut matches);
+            if matches.len() >= MAX_SEARCH_MATCHES {
                 break;
             }
         }
@@ -342,10 +318,61 @@ impl SearchIndex {
     }
 }
 
+/// 预处理后的检索词：同时保留原样与全小写两种字符序列，按选项选用。
+struct Needle {
+    exact: Vec<char>,
+    lowered: Vec<char>,
+}
+
+impl Needle {
+    fn new(query: &str, case_sensitive: bool) -> Self {
+        let exact: Vec<char> = query.chars().collect();
+        let lowered = if case_sensitive {
+            Vec::new()
+        } else {
+            query.chars().flat_map(char::to_lowercase).collect()
+        };
+        Self { exact, lowered }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.exact.is_empty()
+    }
+
+    /// 在 `tail` 起始处尝试匹配，成功时返回命中的字节数与 UTF-16 码元数
+    fn match_at(&self, tail: &str, case_sensitive: bool) -> Option<(usize, u32)> {
+        if case_sensitive {
+            match_prefix_exact(tail, &self.exact)
+        } else {
+            match_prefix_case_insensitive(tail, &self.lowered)
+        }
+    }
+}
+
+fn match_prefix_exact(tail: &str, needle: &[char]) -> Option<(usize, u32)> {
+    let mut byte_len = 0_usize;
+    let mut utf16_len = 0_u32;
+    let mut matched = 0_usize;
+    for ch in tail.chars() {
+        if matched >= needle.len() || ch != needle[matched] {
+            return None;
+        }
+        byte_len += ch.len_utf8();
+        utf16_len += u32::try_from(ch.len_utf16()).unwrap_or(1);
+        matched += 1;
+        if matched == needle.len() {
+            return Some((byte_len, utf16_len));
+        }
+    }
+    None
+}
+
 fn collect_element_entries(
     entries: &mut Vec<SearchEntry>,
     page_index: u32,
     element_index: u32,
+    region: Option<TextRegion>,
+    block_index: Option<u32>,
     element: &Element,
 ) {
     if matches!(element.kind, ElementType::TABLE) || !element.rows.is_empty() {
@@ -357,14 +384,13 @@ fn collect_element_entries(
                     continue;
                 }
                 for (p_idx, paragraph) in cell_paragraphs.iter().enumerate() {
-                    if entries.len() >= index_budget_entries() {
-                        return;
-                    }
                     let text = paragraph_rendered_text(paragraph);
                     if !text.is_empty() {
                         entries.push(SearchEntry {
                             page_index,
                             element_index,
+                            region,
+                            block_index,
                             paragraph_index: u32::try_from(p_idx).unwrap_or(u32::MAX),
                             row: Some(r_u32),
                             column: Some(c_u32),
@@ -376,14 +402,13 @@ fn collect_element_entries(
         }
     } else if !element.paragraphs.is_empty() {
         for (p_idx, paragraph) in element.paragraphs.iter().enumerate() {
-            if entries.len() >= index_budget_entries() {
-                return;
-            }
             let text = paragraph_rendered_text(paragraph);
             if !text.is_empty() {
                 entries.push(SearchEntry {
                     page_index,
                     element_index,
+                    region,
+                    block_index,
                     paragraph_index: u32::try_from(p_idx).unwrap_or(u32::MAX),
                     row: None,
                     column: None,
@@ -402,6 +427,8 @@ fn collect_sheet_entries(entries: &mut Vec<SearchEntry>, sheet_index: u32, sheet
         entries.push(SearchEntry {
             page_index: sheet_index,
             element_index: u32::try_from(cell_idx).unwrap_or(u32::MAX),
+            region: None,
+            block_index: None,
             paragraph_index: 0,
             row: Some(cell.row),
             column: Some(cell.column),
@@ -467,39 +494,27 @@ fn paragraph_rendered_text(paragraph: &Paragraph) -> String {
 
 fn search_in_entry(
     entry: &SearchEntry,
-    needle: &[char],
+    needle: &Needle,
     options: SearchOptions,
-    limit: usize,
     matches: &mut Vec<SearchMatch>,
 ) {
     let text = entry.text.as_str();
     let mut byte_pos = 0_usize;
     let mut utf16_pos = 0_u32;
 
-    while byte_pos < text.len() && matches.len() < limit {
+    while byte_pos < text.len() && matches.len() < MAX_SEARCH_MATCHES {
         let tail = &text[byte_pos..];
-        let hit = if options.case_sensitive {
-            match_prefix(tail, needle)
-        } else {
-            match_prefix_case_insensitive(tail, needle)
-        };
-        match hit {
-            Some((matched_bytes, matched_utf16)) => {
-                let match_byte_end = byte_pos + matched_bytes;
-                if options.whole_word && !is_word_boundary(text, byte_pos, match_byte_end) {
-                    // 命中落在单词内部：只前进一个字符，继续寻找下一个可能的完整单词
-                    if let Some(ch) = tail.chars().next() {
-                        byte_pos += ch.len_utf8();
-                        utf16_pos += u32::try_from(ch.len_utf16()).unwrap_or(1);
-                        continue;
-                    }
-                    break;
-                }
+        let attempt = needle.match_at(tail, options.case_sensitive);
+        if let Some((matched_bytes, matched_utf16)) = attempt {
+            let match_byte_end = byte_pos + matched_bytes;
+            if !options.whole_word || is_word_boundary(text, byte_pos, match_byte_end) {
                 let start_char = utf16_pos;
                 let end_char = utf16_pos + matched_utf16;
                 matches.push(SearchMatch {
                     page_index: entry.page_index,
                     element_index: entry.element_index,
+                    region: entry.region,
+                    block_index: entry.block_index,
                     paragraph_index: entry.paragraph_index,
                     row: entry.row,
                     column: entry.column,
@@ -509,37 +524,23 @@ fn search_in_entry(
                 });
                 byte_pos = match_byte_end;
                 utf16_pos = end_char;
+                continue;
             }
-            None => {
-                if let Some(ch) = tail.chars().next() {
-                    byte_pos += ch.len_utf8();
-                    utf16_pos += u32::try_from(ch.len_utf16()).unwrap_or(1);
-                } else {
-                    break;
-                }
-            }
+        }
+        if let Some(ch) = tail.chars().next() {
+            byte_pos += ch.len_utf8();
+            utf16_pos += u32::try_from(ch.len_utf16()).unwrap_or(1);
+        } else {
+            break;
         }
     }
 }
 
-/// 区分大小写的逐字前缀匹配，返回（匹配字节数, 匹配 UTF-16 码元数）
-fn match_prefix(tail: &str, needle: &[char]) -> Option<(usize, u32)> {
-    let mut byte_len = 0_usize;
-    let mut utf16_len = 0_u32;
-    let mut chars = tail.chars();
-    for &expected in needle {
-        let ch = chars.next()?;
-        if ch != expected {
-            return None;
-        }
-        byte_len += ch.len_utf8();
-        utf16_len += u32::try_from(ch.len_utf16()).unwrap_or(1);
-    }
-    Some((byte_len, utf16_len))
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
-/// 判断命中区间是否落在单词边界上：两侧字符都不能是字母、数字或下划线。
-/// 对中文等无空格分词的语言，该判定等价于「相邻字符不能是拉丁字母或数字」，不会误伤中文命中。
+/// 整词边界：命中前一字符与后一字符都不是文字字符（或已到文本首尾）
 fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
     let before_ok = text[..start]
         .chars()
@@ -550,10 +551,6 @@ fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
         .next()
         .is_none_or(|ch| !is_word_char(ch));
     before_ok && after_ok
-}
-
-fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
 }
 
 fn match_prefix_case_insensitive(tail: &str, needle_lower: &[char]) -> Option<(usize, u32)> {
@@ -716,6 +713,8 @@ mod tests {
         // 1. 正文段落（element_index = 1，含 "1. " 共 3 个 UTF-16 码元 + "第一部分：财务" 7 个码元 = 偏移 10..12）
         assert_eq!(matches[0].page_index, 0);
         assert_eq!(matches[0].element_index, 1);
+        assert_eq!(matches[0].region, Some(TextRegion::Body));
+        assert_eq!(matches[0].block_index, Some(0));
         assert_eq!(matches[0].paragraph_index, 0);
         assert_eq!(matches[0].row, None);
         assert_eq!(matches[0].column, None);
@@ -724,6 +723,8 @@ mod tests {
 
         // 2. 表格 (0, 0) 单元格，跳过被合并覆盖的 (0, 1)
         assert_eq!(matches[1].element_index, 2);
+        assert_eq!(matches[1].region, Some(TextRegion::Body));
+        assert_eq!(matches[1].block_index, Some(1));
         assert_eq!(matches[1].row, Some(0));
         assert_eq!(matches[1].column, Some(0));
         assert_eq!(matches[1].start_char, 6);
@@ -734,10 +735,56 @@ mod tests {
         assert_eq!(matches[2].row, Some(1));
         assert_eq!(matches[2].column, Some(1));
 
-        // 4. 页脚块（element_index = 3）
+        // 4. 页脚块（element_index = 3，区域内块序号 = 0）
         assert_eq!(matches[3].element_index, 3);
+        assert_eq!(matches[3].region, Some(TextRegion::Footer));
+        assert_eq!(matches[3].block_index, Some(0));
         assert_eq!(matches[3].start_char, 5);
         assert_eq!(matches[3].end_char, 7);
+
+        // 页眉命中同样带区域锚点（合并流序号 0，页眉区内序号 0）
+        let header_matches = doc.search("年度报告");
+        assert_eq!(header_matches.len(), 1);
+        assert_eq!(header_matches[0].element_index, 0);
+        assert_eq!(header_matches[0].region, Some(TextRegion::Header));
+        assert_eq!(header_matches[0].block_index, Some(0));
+    }
+
+    #[test]
+    fn search_options_case_sensitive_and_whole_word() {
+        let mut doc = Document::new(Kind::DOCX);
+        let mut el = Element::default();
+        el.paragraphs.push(make_paragraph(
+            "",
+            &["Office office OFFICE officer, office."],
+        ));
+        doc.blocks.push(el);
+
+        // 默认：忽略大小写子串，共 5 处（含 officer 内嵌的一处）
+        assert_eq!(doc.search("office").len(), 5);
+        // 大小写敏感：只命中原样小写的 2 处与句尾 1 处中的小写形式
+        let sensitive = SearchOptions {
+            case_sensitive: true,
+            whole_word: false,
+        };
+        let matches = doc.search_with_options("office", sensitive);
+        assert_eq!(matches.len(), 3);
+        // 整词 + 忽略大小写：officer 内嵌处被排除，其余 4 处
+        let whole = SearchOptions {
+            case_sensitive: false,
+            whole_word: true,
+        };
+        let matches = doc.search_with_options("office", whole);
+        assert_eq!(matches.len(), 4);
+        // 整词 + 大小写敏感：只剩句中与句尾的小写整词 2 处
+        let both = SearchOptions {
+            case_sensitive: true,
+            whole_word: true,
+        };
+        let matches = doc.search_with_options("office", both);
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].start_char, 7);
+        assert_eq!(matches[1].start_char, 30);
     }
 
     #[test]
@@ -778,6 +825,8 @@ mod tests {
                 style: 0,
                 numeric: false,
                 link: None,
+                value: None,
+                cf: None,
             }],
             merges: Vec::new(),
             elements: Vec::new(),
@@ -792,40 +841,39 @@ mod tests {
 
     #[test]
     fn oversized_indexes_are_not_retained_in_the_cache() {
-        // 索引缓存预算随档案放大，这里用标准档案验证「超预算不入缓存」的历史行为
-        crate::limits::with_profile(crate::limits::Profile::Standard, || {
-            let mut doc = Document::new(Kind::XLSX);
-            doc.sheets.push(Sheet {
-                name: "Sheet1".to_owned(),
-                row_heights: vec![20.0],
-                column_widths: vec![64.0],
-                cells: vec![Cell {
-                    row: 0,
-                    column: 0,
-                    text: "x".repeat(MAX_CACHED_SEARCH_INDEX_BYTES + 1),
-                    style: 0,
-                    numeric: false,
-                    link: None,
-                }],
-                merges: Vec::new(),
-                elements: Vec::new(),
-                frozen_rows: 0,
-                frozen_columns: 0,
-                geometry: None,
-            });
-            let index = Arc::new(SearchIndex::from_document(&doc));
-            let path = PathBuf::from("oversized-search-index.xlsx");
-
-            clear_cache();
-            store_in_cache(path.clone(), 1, None, Arc::clone(&index));
-            let cache = get_cache()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            assert!(cache.entries.is_empty());
-            assert_eq!(cache.text_bytes, 0);
-            drop(cache);
-            assert_eq!(index.search("xxx").len(), MAX_SEARCH_MATCHES);
+        let mut doc = Document::new(Kind::XLSX);
+        doc.sheets.push(Sheet {
+            name: "Sheet1".to_owned(),
+            row_heights: vec![20.0],
+            column_widths: vec![64.0],
+            cells: vec![Cell {
+                row: 0,
+                column: 0,
+                text: "x".repeat(MAX_CACHED_SEARCH_INDEX_BYTES + 1),
+                style: 0,
+                numeric: false,
+                link: None,
+                value: None,
+                cf: None,
+            }],
+            merges: Vec::new(),
+            elements: Vec::new(),
+            frozen_rows: 0,
+            frozen_columns: 0,
+            geometry: None,
         });
+        let index = Arc::new(SearchIndex::from_document(&doc));
+        let path = PathBuf::from("oversized-search-index.xlsx");
+
+        clear_cache();
+        store_in_cache(path.clone(), 1, None, Arc::clone(&index));
+        let cache = get_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.text_bytes, 0);
+        drop(cache);
+        assert_eq!(index.search("xxx").len(), MAX_SEARCH_MATCHES);
     }
 
     #[test]
@@ -843,6 +891,8 @@ mod tests {
                     style: 0,
                     numeric: false,
                     link: None,
+                    value: None,
+                    cf: None,
                 },
                 Cell {
                     row: 0,
@@ -851,6 +901,8 @@ mod tests {
                     style: 0,
                     numeric: false,
                     link: None,
+                    value: None,
+                    cf: None,
                 },
                 Cell {
                     row: 1,
@@ -859,6 +911,8 @@ mod tests {
                     style: 0,
                     numeric: false,
                     link: None,
+                    value: None,
+                    cf: None,
                 },
                 Cell {
                     row: 2,
@@ -867,6 +921,8 @@ mod tests {
                     style: 0,
                     numeric: false,
                     link: None,
+                    value: None,
+                    cf: None,
                 },
             ],
             merges: vec![CellRange {

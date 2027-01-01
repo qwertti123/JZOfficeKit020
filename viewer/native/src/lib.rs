@@ -1,20 +1,8 @@
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jstring};
+use jni::sys::jstring;
 use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-
-/// 把 panic 负载（`panic!` 的字符串或格式化结果）取出，附在错误文案后面，
-/// 便于在真机上定位具体是哪一处解析逻辑崩溃，而不是只看到一句通用错误。
-fn describe_panic(payload: &(dyn std::any::Any + Send), fallback: &str) -> String {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        return format!("{fallback}: {text}");
-    }
-    if let Some(text) = payload.downcast_ref::<String>() {
-        return format!("{fallback}: {text}");
-    }
-    fallback.to_owned()
-}
 
 fn into_jni_string_or_throw(
     mut env: JNIEnv<'_>,
@@ -24,7 +12,7 @@ fn into_jni_string_or_throw(
     let message = match result {
         Ok(Ok(value)) => return value,
         Ok(Err(error)) => error,
-        Err(payload) => describe_panic(payload.as_ref(), panic_message),
+        Err(_) => panic_message.to_owned(),
     };
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
@@ -97,7 +85,15 @@ pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_prewarmSearchInde
 ) {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
-        jz_office_core::prewarm_search_index(Path::new(&path)).map_err(|e| e.to_string())
+        #[cfg(feature = "search")]
+        {
+            jz_office_core::prewarm_search_index(Path::new(&path)).map_err(|e| e.to_string())
+        }
+        #[cfg(not(feature = "search"))]
+        {
+            let _ = path;
+            Err("Document search is disabled in this build".to_owned())
+        }
     }));
     let message = match result {
         Ok(Ok(())) => return,
@@ -120,148 +116,290 @@ pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_search(
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
         let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
         let query: String = env.get_string(&query).map_err(|e| e.to_string())?.into();
-        let json = jz_office_core::search_path_to_json(Path::new(&path), &query)
-            .map_err(|e| e.to_string())?;
-        env.new_string(json)
-            .map(JString::into_raw)
-            .map_err(|e| e.to_string())
-    }));
-    into_jni_string_or_throw(env, result, "Document search failed")
-}
-
-/// 按限额档案解析（`standard` / `large` / `extreme`），Android 默认使用 `large`
-#[no_mangle]
-pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_parseWithProfile(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    path: JString<'_>,
-    profile: JString<'_>,
-) -> jstring {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
-        let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
-        let profile: String = env.get_string(&profile).map_err(|e| e.to_string())?.into();
-        let profile = jz_office_core::Profile::from_name(&profile).unwrap_or_default();
-        let json = jz_office_core::parse_path_scoped_to_json_with_profile(
-            Path::new(&path),
-            jz_office_core::Scope::Full,
-            profile,
-        )
-        .map_err(|e| e.to_string())?;
-        env.new_string(json)
-            .map(JString::into_raw)
-            .map_err(|e| e.to_string())
-    }));
-    into_jni_string_or_throw(env, result, "Document parser failed")
-}
-
-/// 按限额档案解析首屏
-#[no_mangle]
-pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_parseFirstViewportWithProfile(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    path: JString<'_>,
-    profile: JString<'_>,
-) -> jstring {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
-        let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
-        let profile: String = env.get_string(&profile).map_err(|e| e.to_string())?.into();
-        let profile = jz_office_core::Profile::from_name(&profile).unwrap_or_default();
-        let json = jz_office_core::parse_path_scoped_to_json_with_profile(
-            Path::new(&path),
-            jz_office_core::Scope::FirstViewport,
-            profile,
-        )
-        .map_err(|e| e.to_string())?;
-        env.new_string(json)
-            .map(JString::into_raw)
-            .map_err(|e| e.to_string())
-    }));
-    into_jni_string_or_throw(env, result, "Document parser failed")
-}
-
-/// 带选项的检索：区分大小写、整词匹配、命中上限
-#[no_mangle]
-pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_searchWithOptions(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    path: JString<'_>,
-    query: JString<'_>,
-    case_sensitive: jboolean,
-    whole_word: jboolean,
-    max_matches: jint,
-) -> jstring {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
-        let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
-        let query: String = env.get_string(&query).map_err(|e| e.to_string())?.into();
-        let options = jz_office_core::SearchOptions {
-            case_sensitive: case_sensitive != 0,
-            whole_word: whole_word != 0,
-            max_matches: max_matches.max(0) as usize,
-        };
-        let json =
-            jz_office_core::search_path_with_options_to_json(Path::new(&path), &query, options)
+        #[cfg(feature = "search")]
+        {
+            let json = jz_office_core::search_path_to_json(Path::new(&path), &query)
                 .map_err(|e| e.to_string())?;
-        env.new_string(json)
-            .map(JString::into_raw)
-            .map_err(|e| e.to_string())
+            env.new_string(json)
+                .map(JString::into_raw)
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(feature = "search"))]
+        {
+            let _ = (&path, &query);
+            Err("Document search is disabled in this build".to_owned())
+        }
     }));
     into_jni_string_or_throw(env, result, "Document search failed")
 }
 
-/// 保存编辑副本：源文件不改动，写出一份新的 OOXML 文件
+/// 返回当前原生库是否启用了批注特性（默认构建为 false）。
 #[no_mangle]
-pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_saveEditedCopy(
-    mut env: JNIEnv<'_>,
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationsSupported(
+    _env: JNIEnv<'_>,
     _class: JClass<'_>,
-    path: JString<'_>,
-    target: JString<'_>,
-    edits_json: JString<'_>,
-) {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
-        let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
-        let target: String = env.get_string(&target).map_err(|e| e.to_string())?.into();
-        let edits: String = env
-            .get_string(&edits_json)
-            .map_err(|e| e.to_string())?
-            .into();
-        let edits = jz_office_core::edit::edits_from_json(&edits).map_err(|e| e.to_string())?;
-        jz_office_core::save_edited_copy(Path::new(&path), Path::new(&target), &edits)
-            .map_err(|e| e.to_string())
-    }));
-    let message = match result {
-        Ok(Ok(())) => return,
-        Ok(Err(error)) => error,
-        Err(_) => "Document save failed".to_owned(),
-    };
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
-    }
-    let _ = env.throw_new("java/io/IOException", message);
+) -> jni::sys::jboolean {
+    jni::sys::jboolean::from(cfg!(feature = "annotations"))
 }
 
-/// 应用编辑后重新解析，返回新的文档模型 JSON（宿主无需重新打开文件）
+#[cfg(feature = "annotations")]
+fn non_negative_jint_to_u32(value: jni::sys::jint, name: &str) -> Result<u32, String> {
+    u32::try_from(value).map_err(|_| format!("{name} must be non-negative: {value}"))
+}
+
+#[cfg(feature = "annotations")]
+fn jni_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<String, String> {
+    env.get_string(value)
+        .map(Into::into)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "annotations")]
+fn new_jni_string(env: &JNIEnv<'_>, text: String) -> Result<jstring, String> {
+    env.new_string(text)
+        .map(JString::into_raw)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "annotations")]
 #[no_mangle]
-pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_editedJson(
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationSidecarLoad(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
-    path: JString<'_>,
-    edits_json: JString<'_>,
+    sidecar_path: JString<'_>,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
-        let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
-        let edits: String = env
-            .get_string(&edits_json)
-            .map_err(|e| e.to_string())?
-            .into();
-        let json = jz_office_core::edit::edited_json(
-            Path::new(&path),
-            &edits,
-            jz_office_core::Scope::Full,
-        )
-        .map_err(|e| e.to_string())?;
-        env.new_string(json)
-            .map(JString::into_raw)
-            .map_err(|e| e.to_string())
+        let path = jni_string(&mut env, &sidecar_path)?;
+        let json = jz_office_core::annotation_sidecar_load_to_json(Path::new(&path))
+            .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
     }));
-    into_jni_string_or_throw(env, result, "Document edit failed")
+    into_jni_string_or_throw(env, result, "Annotation sidecar load failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationSidecarSave(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    sidecar_path: JString<'_>,
+    sidecar_json: JString<'_>,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let path = jni_string(&mut env, &sidecar_path)?;
+        let json = jni_string(&mut env, &sidecar_json)?;
+        jz_office_core::annotation_sidecar_save_from_json(Path::new(&path), &json)
+            .map_err(|e| e.to_string())?;
+        new_jni_string(&env, "true".to_owned())
+    }));
+    into_jni_string_or_throw(env, result, "Annotation sidecar save failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationCaptureDocx(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    doc_path: JString<'_>,
+    locator_json: JString<'_>,
+    start_char: jni::sys::jint,
+    end_char: jni::sys::jint,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let path = jni_string(&mut env, &doc_path)?;
+        let locator = jni_string(&mut env, &locator_json)?;
+        let start = non_negative_jint_to_u32(start_char, "startChar")?;
+        let end = non_negative_jint_to_u32(end_char, "endChar")?;
+        let json =
+            jz_office_core::annotation_capture_docx_to_json(Path::new(&path), &locator, start, end)
+                .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotation DOCX capture failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationCaptureXlsx(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    doc_path: JString<'_>,
+    locator_json: JString<'_>,
+    start_char: jni::sys::jint,
+    end_char: jni::sys::jint,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let path = jni_string(&mut env, &doc_path)?;
+        let locator = jni_string(&mut env, &locator_json)?;
+        let start = non_negative_jint_to_u32(start_char, "startChar")?;
+        let end = non_negative_jint_to_u32(end_char, "endChar")?;
+        let json =
+            jz_office_core::annotation_capture_xlsx_to_json(Path::new(&path), &locator, start, end)
+                .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotation XLSX capture failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationCapturePptx(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    doc_path: JString<'_>,
+    locator_json: JString<'_>,
+    start_char: jni::sys::jint,
+    end_char: jni::sys::jint,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let path = jni_string(&mut env, &doc_path)?;
+        let locator = jni_string(&mut env, &locator_json)?;
+        let start = non_negative_jint_to_u32(start_char, "startChar")?;
+        let end = non_negative_jint_to_u32(end_char, "endChar")?;
+        let json =
+            jz_office_core::annotation_capture_pptx_to_json(Path::new(&path), &locator, start, end)
+                .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotation PPTX capture failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationPdfAnchor(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    page_index: jni::sys::jint,
+    rects_json: JString<'_>,
+    quote: JString<'_>,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let page = non_negative_jint_to_u32(page_index, "pageIndex")?;
+        let rects = jni_string(&mut env, &rects_json)?;
+        let quote = jni_string(&mut env, &quote)?;
+        let json = jz_office_core::annotation_pdf_anchor_to_json(page, &rects, &quote)
+            .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotation PDF anchor failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationInsert(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    sidecar_json: JString<'_>,
+    annotation_json: JString<'_>,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let sidecar = jni_string(&mut env, &sidecar_json)?;
+        let annotation = jni_string(&mut env, &annotation_json)?;
+        let json = jz_office_core::annotation_insert_json(&sidecar, &annotation)
+            .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotation insert failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationUpdateBody(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    sidecar_json: JString<'_>,
+    id: JString<'_>,
+    body: JString<'_>,
+    modified_at: JString<'_>,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let sidecar = jni_string(&mut env, &sidecar_json)?;
+        let id = jni_string(&mut env, &id)?;
+        let body = jni_string(&mut env, &body)?;
+        let modified = jni_string(&mut env, &modified_at)?;
+        let json = jz_office_core::annotation_update_body_json(&sidecar, &id, &body, &modified)
+            .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotation update_body failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationReply(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    sidecar_json: JString<'_>,
+    id: JString<'_>,
+    reply_json: JString<'_>,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let sidecar = jni_string(&mut env, &sidecar_json)?;
+        let id = jni_string(&mut env, &id)?;
+        let reply = jni_string(&mut env, &reply_json)?;
+        let json = jz_office_core::annotation_reply_json(&sidecar, &id, &reply)
+            .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotation reply failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationSetStatus(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    sidecar_json: JString<'_>,
+    id: JString<'_>,
+    status: JString<'_>,
+    modified_at: JString<'_>,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let sidecar = jni_string(&mut env, &sidecar_json)?;
+        let id = jni_string(&mut env, &id)?;
+        let status = jni_string(&mut env, &status)?;
+        let modified = jni_string(&mut env, &modified_at)?;
+        let json = jz_office_core::annotation_set_status_json(&sidecar, &id, &status, &modified)
+            .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotation set_status failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationSoftDelete(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    sidecar_json: JString<'_>,
+    id: JString<'_>,
+    modified_at: JString<'_>,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let sidecar = jni_string(&mut env, &sidecar_json)?;
+        let id = jni_string(&mut env, &id)?;
+        let modified = jni_string(&mut env, &modified_at)?;
+        let json = jz_office_core::annotation_soft_delete_json(&sidecar, &id, &modified)
+            .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotation soft_delete failed")
+}
+
+#[cfg(feature = "annotations")]
+#[no_mangle]
+pub extern "system" fn Java_cn_jingzhuan_lib_office_NativeCore_annotationsRelocate(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    doc_path: JString<'_>,
+    sidecar_json: JString<'_>,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jstring, String> {
+        let path = jni_string(&mut env, &doc_path)?;
+        let sidecar = jni_string(&mut env, &sidecar_json)?;
+        let json = jz_office_core::annotations_relocate_to_json(Path::new(&path), &sidecar)
+            .map_err(|e| e.to_string())?;
+        new_jni_string(&env, json)
+    }));
+    into_jni_string_or_throw(env, result, "Annotations relocate failed")
 }

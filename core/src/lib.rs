@@ -1,31 +1,60 @@
+#[cfg(feature = "annotations")]
+pub mod annotations;
+#[cfg(all(
+    feature = "charts",
+    any(feature = "docx", feature = "xlsx", feature = "pptx")
+))]
 mod chart;
+#[cfg(feature = "csv")]
 mod csv;
+#[cfg(feature = "docx")]
 mod docx;
-pub mod edit;
 mod legacy;
 pub mod limits;
 mod metadata;
 pub mod model;
+#[cfg(any(feature = "docx", feature = "pptx", feature = "xlsx"))]
 pub(crate) mod numbering;
 mod package;
 mod package_cache;
 mod parse_cache;
+#[cfg(any(feature = "pptx", feature = "docx", feature = "xlsx"))]
 mod pptx;
+#[cfg(feature = "search")]
 pub mod search;
 pub mod spreadsheet;
+#[cfg(feature = "csv")]
 mod text_encoding;
+#[cfg(any(
+    feature = "xlsx",
+    all(feature = "charts", any(feature = "docx", feature = "pptx"))
+))]
 mod xlsx;
 mod xml;
 mod zip_directory;
 
-pub use edit::{edited_json, ensure_editable, save_edited_copy, TextEdit};
-pub use limits::{with_profile, Limits, Profile};
+#[cfg(feature = "annotations")]
+pub use annotations::{
+    annotation_capture_docx_to_json, annotation_capture_pptx_to_json,
+    annotation_capture_xlsx_to_json, annotation_insert_json, annotation_pdf_anchor_to_json,
+    annotation_reply_json, annotation_set_status_json, annotation_sidecar_load_to_json,
+    annotation_sidecar_save_from_json, annotation_soft_delete_json, annotation_update_body_json,
+    annotations_relocate_to_json, relocate_docx_anchor, relocate_pptx_anchor,
+    relocate_sidecar_annotations, relocate_xlsx_anchor, Anchor, AnchorRegion, AnchorRelocation,
+    Annotation, AnnotationFilter, AnnotationKind, AnnotationSidecar, AnnotationStatus, DocxAnchor,
+    LocatorExtension, PdfAnchor, PptxAnchor, Relocation, RelocationStatus, Reply,
+    SidecarRelocation, StructuredLocator, XlsxAnchor, MAX_PDF_QUOTE_CHARS,
+    MAX_RELOCATION_CANDIDATES, PDF_COORD_ORIGIN, PDF_COORD_SPACE, PDF_COORD_UNIT,
+    SIDECAR_SCHEMA_VERSION,
+};
+pub use limits::{LimitError, LimitKind, ParseLimits};
 pub use package::Package;
-pub use search::MAX_SEARCH_MATCHES;
+#[cfg(feature = "search")]
 pub use search::{
-    prewarm_search_index, search_document, search_path, search_path_to_json,
-    search_path_with_options, search_path_with_options_to_json, SearchOptions,
+    prewarm_search_index, search_document, search_document_with_options, search_path,
+    search_path_to_json, search_path_with_options, search_path_with_options_to_json, SearchOptions,
     MAX_CACHED_SEARCH_INDEXES, MAX_CACHED_SEARCH_INDEX_BYTES, MAX_CACHED_SEARCH_INDEX_ENTRIES,
+    MAX_SEARCH_MATCHES,
 };
 use std::io::{Read, Seek};
 use std::path::Path;
@@ -45,9 +74,11 @@ pub enum Scope {
 impl Scope {
     /// DOCX 首屏解析的正文块预算。按 14pt 行高与 6pt 段后距推算，约 40 块足以铺满一张 A4 首页，
     /// 再多不改变封面像素，只增加排版时间。
+    #[cfg(feature = "docx")]
     const FIRST_VIEWPORT_BLOCKS: usize = 40;
 
     /// 该范围下 DOCX 允许解析的正文块数量；`None` 表示不设额外预算
+    #[cfg(feature = "docx")]
     pub(crate) fn block_budget(self) -> Option<usize> {
         match self {
             Self::Full => None,
@@ -68,10 +99,18 @@ pub enum Error {
     Invalid(&'static str),
     #[error("{0}")]
     Limit(&'static str),
+    #[error("{0}")]
+    LimitExceeded(#[from] limits::LimitError),
     #[error("Missing package part: {0}")]
     MissingPart(String),
     #[error("Document serialization failed: {0}")]
     Json(#[from] serde_json::Error),
+    #[error(
+        "Annotation sidecar schema version {found} is newer than the supported version {supported}"
+    )]
+    UnsupportedSidecarVersion { found: u32, supported: u32 },
+    #[error("Invalid annotation data: {0}")]
+    InvalidAnnotation(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -81,19 +120,46 @@ pub fn parse_path(path: &Path) -> Result<model::Document> {
     parse_path_scoped(path, Scope::Full)
 }
 
-/// 按指定范围从磁盘路径解析文档（支持 OOXML、旧版 DOC/XLS/PPT 与 `.csv` / `.tsv`）
+/// 以指定限额解析完整文档模型（见 [`ParseLimits`]）。默认入口 [`parse_path`]
+/// 等价于传入 [`ParseLimits::default`]，其默认值与既有硬编码安全边界一致。
+pub fn parse_path_with_limits(path: &Path, limits: ParseLimits) -> Result<model::Document> {
+    parse_path_scoped_with_limits(path, Scope::Full, limits)
+}
+
+/// 按指定范围从磁盘路径解析文档（支持 OOXML 与 `.csv` / `.tsv`）
 fn parse_path_scoped(path: &Path, scope: Scope) -> Result<model::Document> {
-    let mut file = std::fs::File::open(path)?;
-    if legacy::has_legacy_signature(&mut file)? {
-        return legacy::parse_file_path(path, scope);
+    parse_path_scoped_with_limits(path, scope, ParseLimits::default())
+}
+
+fn parse_path_scoped_with_limits(
+    path: &Path,
+    scope: Scope,
+    limits: ParseLimits,
+) -> Result<model::Document> {
+    let mut probe = std::fs::File::open(path)?;
+    if legacy::has_legacy_signature(&mut probe)? {
+        return legacy::parse_file_path(path, scope, limits);
     }
+    #[cfg(feature = "csv")]
     if let Some(delimited_kind) = csv::detect_path_kind(path) {
+        let mut file = std::fs::File::open(path)?;
         if !csv::has_zip_signature(&mut file)? {
-            return csv::parse_file(file, path, delimited_kind, scope);
+            return csv::parse_file(file, path, delimited_kind, scope, limits);
         }
-        return parse_reader_scoped(file, scope);
+        return parse_reader_scoped_with_limits(file, scope, limits);
     }
-    parse_reader_scoped(file, scope)
+    parse_reader_scoped_with_limits(std::fs::File::open(path)?, scope, limits)
+}
+
+/// 以指定限额解析文档并序列化为 JSON。
+///
+/// 注意：本入口不走解析结果缓存——缓存键（路径 + 大小 + 修改时间 + 范围）
+/// 不含限额，复用默认限额的结果会绕过调用方收紧的上限。
+pub fn parse_path_with_limits_to_json(path: &Path, limits: ParseLimits) -> Result<String> {
+    let document = parse_path_with_limits(path, limits)?;
+    let json = serde_json::to_string(&document)?;
+    drop(document);
+    Ok(json)
 }
 
 pub fn parse_path_to_json(path: &Path) -> Result<String> {
@@ -101,20 +167,6 @@ pub fn parse_path_to_json(path: &Path) -> Result<String> {
     let json = serde_json::to_string(&document)?;
     drop(document);
     Ok(json)
-}
-
-/// 在指定限额档案下解析并序列化，供 Android 宿主按文档体量选择「标准 / 大文件 / 极限」。
-pub fn parse_path_to_json_with_profile(path: &Path, profile: Profile) -> Result<String> {
-    with_profile(profile, || parse_path_to_json(path))
-}
-
-/// 在指定限额档案与解析范围下解析并序列化
-pub fn parse_path_scoped_to_json_with_profile(
-    path: &Path,
-    scope: Scope,
-    profile: Profile,
-) -> Result<String> {
-    with_profile(profile, || parse_path_scoped_to_json(path, scope))
 }
 
 /// 按指定范围解析文件，并在解析结果缓存中复用上次结果。
@@ -135,9 +187,9 @@ pub fn metadata_path_to_json(path: &Path) -> Result<String> {
     parse_cache::cached_json(path, parse_cache::Family::Metadata, || {
         let mut probe = std::fs::File::open(path)?;
         if legacy::has_legacy_signature(&mut probe)? {
-            let metadata = legacy::metadata_path(path)?;
-            return Ok(serde_json::to_string(&metadata)?);
+            return Ok(serde_json::to_string(&legacy::metadata_path(path)?)?);
         }
+        #[cfg(feature = "csv")]
         let document = if csv::detect_path_kind(path).is_some() {
             let mut file = std::fs::File::open(path)?;
             if !csv::has_zip_signature(&mut file)? {
@@ -150,6 +202,11 @@ pub fn metadata_path_to_json(path: &Path) -> Result<String> {
             let mut package = Package::new(std::fs::File::open(path)?)?;
             metadata::read(&mut package)?
         };
+        #[cfg(not(feature = "csv"))]
+        let document = {
+            let mut package = Package::new(std::fs::File::open(path)?)?;
+            metadata::read(&mut package)?
+        };
         Ok(serde_json::to_string(&document)?)
     })
 }
@@ -158,28 +215,85 @@ pub fn parse_reader(reader: impl Read + Seek + Send + 'static) -> Result<model::
     parse_reader_scoped(reader, Scope::Full)
 }
 
+/// 以指定限额从 reader 解析完整文档模型。
+pub fn parse_reader_with_limits(
+    reader: impl Read + Seek + Send + 'static,
+    limits: ParseLimits,
+) -> Result<model::Document> {
+    parse_reader_scoped_with_limits(reader, Scope::Full, limits)
+}
+
 /// 按指定范围从 reader 解析，供测试与无文件场景使用
 pub fn parse_reader_scoped(
     reader: impl Read + Seek + Send + 'static,
     scope: Scope,
 ) -> Result<model::Document> {
-    let mut package = Package::new(reader)?;
+    parse_reader_scoped_with_limits(reader, scope, ParseLimits::default())
+}
+
+fn parse_reader_scoped_with_limits(
+    reader: impl Read + Seek + Send + 'static,
+    scope: Scope,
+    limits: ParseLimits,
+) -> Result<model::Document> {
+    let mut reader = reader;
+    if legacy::has_legacy_signature(&mut reader)? {
+        let mut bytes = Vec::new();
+        reader.take(limits.max_input_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limits.max_input_bytes {
+            return Err(Error::LimitExceeded(LimitError::new(LimitKind::InputBytes, limits.max_input_bytes, bytes.len() as u64)));
+        }
+        return legacy::parse(bytes, Path::new(""), scope);
+    }
+    let mut package = Package::new_with_limits(reader, limits)?;
     parse_package(&mut package, scope)
 }
 
 pub(crate) fn parse_package(package: &mut Package, scope: Scope) -> Result<model::Document> {
+    let _ = scope;
     let part = package
         .related_by_type("", "officeDocument")?
         .ok_or(Error::Invalid(
             "Only DOCX, PPTX and XLSX packages are supported",
         ))?;
     let root = package.xml(&part)?;
-    match root.name.as_str() {
-        "document" => docx::parse(package, &part, scope),
-        "presentation" => pptx::parse(package, &part, scope),
-        "workbook" => xlsx::parse(package, &part, scope),
+    let document = match root.name.as_str() {
+        "document" => {
+            #[cfg(feature = "docx")]
+            {
+                docx::parse(package, &part, scope)
+            }
+            #[cfg(not(feature = "docx"))]
+            {
+                Err(Error::Invalid("DOCX support is disabled in this build"))
+            }
+        }
+        "presentation" => {
+            #[cfg(feature = "pptx")]
+            {
+                pptx::parse(package, &part, scope)
+            }
+            #[cfg(not(feature = "pptx"))]
+            {
+                Err(Error::Invalid("PPTX support is disabled in this build"))
+            }
+        }
+        "workbook" => {
+            #[cfg(feature = "xlsx")]
+            {
+                xlsx::parse(package, &part, scope)
+            }
+            #[cfg(not(feature = "xlsx"))]
+            {
+                Err(Error::Invalid("XLSX support is disabled in this build"))
+            }
+        }
         _ => Err(Error::Invalid("Only DOCX, PPTX and XLSX are supported")),
-    }
+    }?;
+    // 图片像素计量在各格式的图形解析路径中累计（部分路径只能返回 Option，
+    // 无法即时传播错误），超限错误延迟到解析收尾统一抛出，保证干净失败。
+    package.check_image_pixels()?;
+    Ok(document)
 }
 
 /// 从指定文档包中安全读取指定部件（如内嵌图片等媒体资源），采用默认 16 MiB 单部件限制
@@ -195,6 +309,7 @@ pub fn read_part_limited(path: &Path, part: &str, limit: u64) -> Result<Vec<u8>>
 /// 清空当前已打开的文档包缓存、ZIP 索引句柄、检索文本缓存与解析结果缓存
 pub fn clear_package_cache() {
     package_cache::clear();
+    #[cfg(feature = "search")]
     search::clear_cache();
     parse_cache::clear();
 }
@@ -202,6 +317,7 @@ pub fn clear_package_cache() {
 /// 从全局 Package 缓存、检索文本缓存与解析结果缓存中精准淘汰指定路径
 pub fn evict_package_cache(path: &Path) {
     package_cache::evict(path);
+    #[cfg(feature = "search")]
     search::evict_cache(path);
     parse_cache::evict(path);
 }

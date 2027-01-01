@@ -56,23 +56,20 @@ fn extracts_outline_from_styles_and_direct_outline_level() -> TestResult {
 
 #[test]
 fn caps_outline_items_and_truncates_long_titles() -> TestResult {
-    // 目录条目上限随限额档案变化，这里固定到标准档案（500 条）验证截断行为
-    jz_office_core::with_profile(jz_office_core::Profile::Standard, || {
-        let long_title = "甲".repeat(300);
-        let mut paragraphs = format!(
-            r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>{long_title}</w:t></w:r></w:p>"#
-        );
-        for i in 1..=520 {
-            paragraphs.push_str(&format!(
+    let long_title = "甲".repeat(300);
+    let mut paragraphs = format!(
+        r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>{long_title}</w:t></w:r></w:p>"#
+    );
+    for i in 1..=520 {
+        paragraphs.push_str(&format!(
             r#"<w:p><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Heading {i}</w:t></w:r></w:p>"#
         ));
-        }
-        let body = format!(
-            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{paragraphs}</w:body></w:document>"#
-        );
-        let doc = parse_docx(&body, None)?;
-        assert_eq!(doc.outline.len(), 500);
-        assert_eq!(doc.outline[0].title.encode_utf16().count(), 256);
-        Ok(())
-    })
+    }
+    let body = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{paragraphs}</w:body></w:document>"#
+    );
+    let doc = parse_docx(&body, None)?;
+    assert_eq!(doc.outline.len(), 500);
+    assert_eq!(doc.outline[0].title.encode_utf16().count(), 256);
+    Ok(())
 }

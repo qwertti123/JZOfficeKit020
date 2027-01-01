@@ -1,4 +1,5 @@
-use super::{boolean, coordinates, dimension, drawing, unsigned, Workbook};
+use super::colors::Colors;
+use super::{boolean, conditional, coordinates, dimension, drawing, unsigned, Workbook};
 use crate::model::{Cell, Document, Sheet};
 use crate::xml::Node;
 use crate::{Error, Package, Result};
@@ -10,6 +11,7 @@ pub(super) fn parse(
     root: &Node,
     name: &str,
     workbook: &mut Workbook,
+    colors: &Colors,
     document: &mut Document,
 ) -> Result<Sheet> {
     let defaults = root.child("sheetFormatPr");
@@ -32,13 +34,12 @@ pub(super) fn parse(
         frozen_columns: 0,
         geometry: None,
     };
-    // 列样式按实际出现的列动态增长：Excel/WPS 常写出 `<col min="1" max="16384">`
-    // 这类整行横跨全表的列定义，固定 256 长度的数组会直接越界 panic。
-    let mut column_styles: Vec<u32> = vec![0];
+    let limits = package.limits();
+    let mut column_styles = [0_u32; 256];
     if let Some(columns) = root.child("cols") {
         for col in columns.named("col") {
-            let start = coordinates::column_index(unsigned(col.attr("min"))?)?;
-            let end = coordinates::column_index(unsigned(col.attr("max"))?)?;
+            let start = coordinates::column_index(unsigned(col.attr("min"))?, limits)?;
+            let end = coordinates::column_index(unsigned(col.attr("max"))?, limits)?;
             if start > end {
                 return Err(Error::Invalid("Reversed XLSX column range"));
             }
@@ -53,12 +54,8 @@ pub(super) fn parse(
             // Widths are character units; the renderer receives points using the Calibri 11 digit metric.
             extend_columns(&mut sheet, end, column_width)?;
             for column in start..=end {
-                let position = index(column)?;
-                sheet.column_widths[position] = size;
-                if position >= column_styles.len() {
-                    column_styles.resize(position + 1, 0);
-                }
-                column_styles[position] = style;
+                sheet.column_widths[index(column)?] = size;
+                column_styles[index(column)?] = style;
             }
         }
     }
@@ -68,9 +65,9 @@ pub(super) fn parse(
     if let Some(data) = root.child("sheetData") {
         for row in data.named("row") {
             let row_index = if row.attr("r").is_empty() {
-                coordinates::row_index(next_row + 1)?
+                coordinates::row_index(next_row + 1, limits)?
             } else {
-                coordinates::row_index(unsigned(row.attr("r"))?)?
+                coordinates::row_index(unsigned(row.attr("r"))?, limits)?
             };
             if !seen_rows.insert(row_index) {
                 return Err(Error::Invalid("Duplicate XLSX row"));
@@ -88,9 +85,12 @@ pub(super) fn parse(
             let mut next_column = 0;
             for node in row.named("c") {
                 let (cell_row, column) = if node.attr("r").is_empty() {
-                    (row_index, coordinates::column_index(next_column + 1)?)
+                    (
+                        row_index,
+                        coordinates::column_index(next_column + 1, limits)?,
+                    )
                 } else {
-                    coordinates::coordinate(node.attr("r"))?
+                    coordinates::coordinate(node.attr("r"), limits)?
                 };
                 if cell_row != row_index {
                     return Err(Error::Invalid("Cell reference does not match its row"));
@@ -103,7 +103,7 @@ pub(super) fn parse(
                 let style = if use_row_style {
                     row_style
                 } else {
-                    column_styles.get(index(column)?).copied().unwrap_or(0)
+                    column_styles[index(column)?]
                 };
                 let cell = Cell {
                     row: cell_row,
@@ -112,6 +112,8 @@ pub(super) fn parse(
                     style,
                     numeric: false,
                     link: None,
+                    value: None,
+                    cf: None,
                 };
                 sheet.cells.push(workbook.cell(node, cell, document)?);
             }
@@ -126,9 +128,9 @@ pub(super) fn parse(
             }
             let ref_str = node.attr("ref");
             let range = if ref_str.contains(':') {
-                coordinates::range(ref_str)
+                coordinates::range(ref_str, limits)
             } else {
-                coordinates::coordinate(ref_str).map(|(r, c)| crate::model::CellRange {
+                coordinates::coordinate(ref_str, limits).map(|(r, c)| crate::model::CellRange {
                     start_row: r,
                     start_column: c,
                     end_row: r,
@@ -173,10 +175,10 @@ pub(super) fn parse(
     if let Some(merges) = root.child("mergeCells") {
         for node in merges.named("mergeCell") {
             workbook.budget.merges += 1;
-            if workbook.budget.merges > crate::limits::current().max_merges {
-                return Err(Error::Limit("XLSX exceeds the merged range budget"));
+            if workbook.budget.merges > 1000 {
+                return Err(Error::Limit("XLSX exceeds 1000 merged ranges"));
             }
-            let range = coordinates::range(node.attr("ref"))?;
+            let range = coordinates::range(node.attr("ref"), limits)?;
             if sheet
                 .merges
                 .iter()
@@ -208,10 +210,11 @@ pub(super) fn parse(
     if root.child("legacyDrawing").is_some() || root.child("legacyDrawingHF").is_some() {
         document.warn("XLSX legacy VML drawings and comments are not supported.");
     }
+    // 条件格式已由 conditional 模块解析并在解析收尾求值，不再计入未支持名单
+    let cf_groups = conditional::parse(root, colors, limits, document)?;
     for feature in [
         "picture",
         "pivotTableParts",
-        "conditionalFormatting",
         "autoFilter",
         "tableParts",
         "extLst",
@@ -225,6 +228,8 @@ pub(super) fn parse(
     sheet
         .cells
         .sort_unstable_by_key(|cell| (cell.row, cell.column));
+    // 条件格式求值后处理：单元格全部就位后按规则预计算统计并逐格套用
+    conditional::apply(&cf_groups, &mut sheet.cells);
     Ok(sheet)
 }
 

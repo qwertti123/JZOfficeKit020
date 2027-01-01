@@ -18,6 +18,46 @@ fi
 
 mkdir -p "${LIBS_DIR}" "${BUILD_OUT_DIR}"
 
+# XCFramework zip 体积门禁：0.21.0 未剥 bitcode 时为 12,589,457 B（约 12.0 MiB），
+# 其中 __LLVM,__bitcode 段占静态库 79.3%；按 0.21.0 产物实测剥离后约 2.28 MB。
+# 上限取 4 MiB，留约 84% 增长余量，同时能拦住 bitcode 回归（12 MiB 量级）。
+MAX_XCFRAMEWORK_ZIP_BYTES=$((4 * 1024 * 1024))
+
+# macOS 不使用 LLVM bitcode（App 链接时即被丢弃），静态库中不得残留
+# __LLVM,__bitcode 段，否则分发包会被无用 bitcode 撑大数倍。
+assert_no_bitcode() {
+    local file="$1"
+    local load_commands
+    load_commands="$(xcrun otool -l "${file}")"
+    if grep -q '__bitcode' <<<"${load_commands}"; then
+        echo "error: ${file} still contains an __LLVM,__bitcode section" >&2
+        echo "       llvm-objcopy section removal in shrink_staticlib did not take effect" >&2
+        exit 1
+    fi
+}
+
+# Xcode 15 起移除了 ld 的 -bitcode_strip，xcrun bitcode_strip 随之失效；
+# 改用 Rust 工具链 llvm-tools 组件自带的 llvm-objcopy 删 __LLVM 段各节
+# （已用 0.21.0 产物双架构切片实测：删节后无 __bitcode、导出符号完整）。
+resolve_llvm_objcopy() {
+    local host sysroot tool
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    sysroot="$(rustc --print sysroot)"
+    tool="${sysroot}/lib/rustlib/${host}/bin/llvm-objcopy"
+    if [[ ! -x "${tool}" ]]; then
+        rustup component add llvm-tools >/dev/null 2>&1 \
+            || rustup component add llvm-tools-preview >/dev/null 2>&1 \
+            || true
+    fi
+    if [[ ! -x "${tool}" ]]; then
+        echo "error: llvm-objcopy not found at ${tool}" >&2
+        echo "       install it with: rustup component add llvm-tools" >&2
+        exit 1
+    fi
+    printf '%s\n' "${tool}"
+}
+LLVM_OBJCOPY="$(resolve_llvm_objcopy)"
+
 shrink_staticlib() {
     local arch="$1"
     local input_a="$2"
@@ -34,10 +74,33 @@ shrink_staticlib() {
         -exported_symbol _jz_office_clear_cache \
         -exported_symbol _jz_office_free_string \
         -exported_symbol _jz_office_free_bytes \
+        -exported_symbol _jz_office_annotation_sidecar_load \
+        -exported_symbol _jz_office_annotation_sidecar_save \
+        -exported_symbol _jz_office_annotation_capture_docx \
+        -exported_symbol _jz_office_annotation_capture_xlsx \
+        -exported_symbol _jz_office_annotation_capture_pptx \
+        -exported_symbol _jz_office_annotation_pdf_anchor \
+        -exported_symbol _jz_office_annotation_insert \
+        -exported_symbol _jz_office_annotation_update_body \
+        -exported_symbol _jz_office_annotation_reply \
+        -exported_symbol _jz_office_annotation_set_status \
+        -exported_symbol _jz_office_annotation_soft_delete \
+        -exported_symbol _jz_office_annotations_relocate \
         "${input_a}" \
         -o "${tmp_o}"
+    # Rust fat LTO 与 std rlib 会把 LLVM bitcode 嵌入静态库（__LLVM,__bitcode
+    # 段），macOS 链接不消费 bitcode，组装归档前剥离，避免 XCFramework 虚胖。
+    "${LLVM_OBJCOPY}" \
+        --remove-section=__LLVM,__bitcode \
+        --remove-section=__LLVM,__bundle \
+        --remove-section=__LLVM,__cmdline \
+        --remove-section=__LLVM,__swift_cmdline \
+        --remove-section=__LLVM,__asm \
+        "${tmp_o}" "${tmp_o}.stripped"
+    mv -f "${tmp_o}.stripped" "${tmp_o}"
     xcrun libtool -static -o "${output_a}" "${tmp_o}"
     rm -f "${tmp_o}"
+    assert_no_bitcode "${output_a}"
 }
 
 cd "${ROOT_DIR}"
@@ -124,13 +187,20 @@ else
 EOF
 fi
 
+assert_no_bitcode "${LIBS_DIR}/libjz_office_macos.a"
 (
     cd "${LIBS_DIR}"
     zip -qry "${XCFRAMEWORK_ZIP}" "CJZOffice.xcframework"
 )
+ZIP_BYTES="$(stat -f%z "${XCFRAMEWORK_ZIP}")"
+if [[ "${ZIP_BYTES}" -gt "${MAX_XCFRAMEWORK_ZIP_BYTES}" ]]; then
+    echo "error: XCFramework zip is ${ZIP_BYTES} bytes, exceeding the ${MAX_XCFRAMEWORK_ZIP_BYTES}-byte budget" >&2
+    echo "       check for __LLVM,__bitcode regression or unexpected payload growth" >&2
+    exit 1
+fi
 CHECKSUM="$(shasum -a 256 "${XCFRAMEWORK_ZIP}" | awk '{print $1}')"
 ZIP_SIZE="$(du -h "${XCFRAMEWORK_ZIP}" | awk '{print $1}')"
-echo "    Created ${XCFRAMEWORK_ZIP} (${ZIP_SIZE}, sha256=${CHECKSUM})"
+echo "    Created ${XCFRAMEWORK_ZIP} (${ZIP_SIZE} / ${ZIP_BYTES} bytes, sha256=${CHECKSUM})"
 
 echo "==> [3/4] Ensuring showcase fixtures exist..."
 if [[ ! -f "${ROOT_DIR}/demo/src/main/assets/samples/sample.docx" ]]; then
