@@ -1,0 +1,11 @@
+{
+  "name": "demo_ohos",
+  "version": "0.20.0",
+  "description": "JZOffice HarmonyOS Demo Application",
+  "main": "",
+  "author": "donglua",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@jzdy/office": "file:../viewer-ohos"
+  }
+}

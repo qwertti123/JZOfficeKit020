@@ -1,0 +1,26 @@
+{
+  "name": "@jzdy/office",
+  "version": "0.20.0",
+  "description": "Lightweight DOCX, PPTX and XLSX offline preview library for HarmonyOS NEXT",
+  "main": "Index.ets",
+  "author": "donglua <dongluh@gmail.com>",
+  "homepage": "https://github.com/donglua/JZOfficeKit",
+  "repository": "https://github.com/donglua/JZOfficeKit",
+  "license": "Apache-2.0",
+  "keywords": [
+    "docx",
+    "pptx",
+    "xlsx",
+    "powerpoint",
+    "word",
+    "excel",
+    "viewer",
+    "preview",
+    "OpenHarmony",
+    "HarmonyOS"
+  ],
+  "dependencies": {
+    "libjz_office_ohos.so": "file:./src/main/cpp/types/libjz_office_ohos"
+  },
+  "devDependencies": {}
+}

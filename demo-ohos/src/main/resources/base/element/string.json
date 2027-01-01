@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "JZOffice Demo Module" },
+    { "name": "EntryAbility_desc", "value": "JZOffice Demo Ability" },
+    { "name": "EntryAbility_label", "value": "JZOffice" }
+  ]
+}

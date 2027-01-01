@@ -1,0 +1,12 @@
+{
+  "apiType": "stageMode",
+  "buildOption": {
+    "packingOptions": {
+      "asset": {
+        "exclude": [
+          "native/**"
+        ]
+      }
+    }
+  }
+}
