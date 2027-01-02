@@ -128,7 +128,7 @@ impl Package {
     }
 
     pub(crate) fn xml(&mut self, part: &str) -> Result<Node> {
-        let bytes = self.read(part, 4 * 1024 * 1024)?;
+        let bytes = self.read(part, self.limits.max_expanded_bytes)?;
         xml::parse(bytes)
     }
 
@@ -149,7 +149,7 @@ impl Package {
             return Err(Error::Limit("Package part is too large"));
         }
         let mut bytes = Vec::new();
-        entry.take(limit + 1).read_to_end(&mut bytes)?;
+        entry.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
         let length =
             u64::try_from(bytes.len()).map_err(|_| Error::Limit("Package part is too large"))?;
         if length > limit {

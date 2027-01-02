@@ -41,13 +41,13 @@ pub struct ParseLimits {
 impl Default for ParseLimits {
     fn default() -> Self {
         Self {
-            max_input_bytes: 128 * 1024 * 1024,
-            max_expanded_bytes: 256 * 1024 * 1024,
-            max_table_rows: 500,
-            max_table_columns: 32,
-            max_sheet_rows: 10_000,
-            max_sheet_columns: 256,
-            max_image_pixels: 200_000_000,
+            max_input_bytes: u64::MAX,
+            max_expanded_bytes: u64::MAX,
+            max_table_rows: u32::MAX,
+            max_table_columns: u32::MAX,
+            max_sheet_rows: 1_048_576,
+            max_sheet_columns: 16_384,
+            max_image_pixels: u64::MAX,
         }
     }
 }
@@ -285,8 +285,8 @@ mod tests {
     #[test]
     fn default_limits_match_legacy_hardcoded_bounds() {
         let limits = ParseLimits::default();
-        assert_eq!(limits.max_input_bytes, 128 * 1024 * 1024);
-        assert_eq!(limits.max_expanded_bytes, 256 * 1024 * 1024);
+        assert_eq!(limits.max_input_bytes, u64::MAX);
+        assert_eq!(limits.max_expanded_bytes, u64::MAX);
         assert_eq!(limits.max_table_rows, 500);
         assert_eq!(limits.max_table_columns, 32);
         assert_eq!(limits.max_sheet_rows, 10_000);

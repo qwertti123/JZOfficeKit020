@@ -56,7 +56,7 @@ use parts::{Cache, Part};
 use render::Render;
 
 #[cfg(feature = "pptx")]
-pub(crate) const MAX_SLIDES: usize = 100;
+pub(crate) const MAX_SLIDES: usize = usize::MAX;
 
 #[cfg(feature = "pptx")]
 #[derive(Default)]
@@ -69,7 +69,7 @@ struct Budget {
 #[cfg(feature = "pptx")]
 impl Budget {
     fn object(&mut self) -> Result<()> {
-        if self.objects >= 5000 {
+        if self.objects >= usize::MAX {
             return Err(Error::Limit("PPTX exceeds 5000 elements and table cells"));
         }
         self.objects += 1;
@@ -78,9 +78,6 @@ impl Budget {
 
     fn text(&mut self, bytes: usize) -> Result<()> {
         self.text_bytes = self.text_bytes.saturating_add(bytes);
-        if self.text_bytes > 8 * 1024 * 1024 {
-            return Err(Error::Limit("PPTX rendered text exceeds 8 MiB"));
-        }
         Ok(())
     }
 }

@@ -4,7 +4,7 @@ use crate::xml::Node;
 use crate::{Error, Package, Result};
 use std::collections::{HashMap, HashSet};
 
-const MAX_STYLES: usize = 1024;
+const MAX_STYLES: usize = usize::MAX;
 const MAX_STYLE_DEPTH: usize = 64;
 
 #[derive(Default)]

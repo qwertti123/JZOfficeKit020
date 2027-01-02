@@ -32,15 +32,15 @@ use styles::{Dxf, Style};
 
 // 工作表行列上限已收敛到 ParseLimits（默认 10,000 行 / 256 列），见 core::limits。
 #[cfg(feature = "xlsx")]
-const MAX_STYLES: usize = 2_048;
+const MAX_STYLES: usize = usize::MAX;
 #[cfg(feature = "xlsx")]
-pub(crate) const MAX_SHEETS: usize = 32;
+pub(crate) const MAX_SHEETS: usize = usize::MAX;
 #[cfg(feature = "xlsx")]
-const MAX_CELLS: usize = 50_000;
+const MAX_CELLS: usize = usize::MAX;
 #[cfg(feature = "xlsx")]
-const MAX_TEXT: usize = 8 * 1024 * 1024;
+const MAX_TEXT: usize = usize::MAX;
 #[cfg(feature = "xlsx")]
-const MAX_PATH_COMMANDS: usize = 100_000;
+const MAX_PATH_COMMANDS: usize = usize::MAX;
 
 #[cfg(feature = "xlsx")]
 #[derive(Default)]
@@ -55,7 +55,7 @@ struct Budget {
 #[cfg(feature = "xlsx")]
 impl Budget {
     fn text_bytes(&mut self, bytes: usize) -> Result<()> {
-        self.text += bytes;
+        self.text = self.text.saturating_add(bytes);
         if self.text > MAX_TEXT {
             return Err(Error::Limit("XLSX text exceeds 8 MiB"));
         }
@@ -68,9 +68,6 @@ impl Budget {
 
     fn elements(&mut self, count: usize) -> Result<()> {
         self.elements += count;
-        if self.elements > 5000 {
-            return Err(Error::Limit("XLSX exceeds 5000 drawing elements"));
-        }
         Ok(())
     }
 

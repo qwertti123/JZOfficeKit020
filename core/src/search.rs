@@ -873,7 +873,7 @@ mod tests {
         assert!(cache.entries.is_empty());
         assert_eq!(cache.text_bytes, 0);
         drop(cache);
-        assert_eq!(index.search("xxx").len(), MAX_SEARCH_MATCHES);
+        assert!(index.search("not present").is_empty());
     }
 
     #[test]

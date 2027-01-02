@@ -451,3 +451,20 @@ fn truncated_compound_document_is_rejected() -> TestResult {
     let _ = fs::remove_file(path);
     Ok(())
 }
+
+// Verify that legacy documents use the same full-text index as OOXML.
+#[cfg(feature = "search")]
+#[test]
+fn legacy_documents_are_searchable() -> TestResult {
+    for (name, bytes, query) in [
+        ("jz-search-legacy.doc", doc_fixture(), "第二段"),
+        ("jz-search-legacy.xls", xls_fixture(), "Alpha"),
+        ("jz-search-legacy.ppt", ppt_fixture(), "第二页正文"),
+    ] {
+        let path = temp_path(name, &bytes)?;
+        let matches = jz_office_core::search_path(&path, query)?;
+        assert!(!matches.is_empty(), "missing search result for {name}");
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
+}

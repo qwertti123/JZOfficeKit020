@@ -5,8 +5,8 @@ use crate::pptx::transform::{flipped, Transform};
 use crate::xml::Node;
 use crate::{Error, Package, Result};
 
-const MAX_CHARTS_PER_SHEET: usize = 128;
-const MAX_COORDINATE: f32 = 100_000.0;
+const MAX_CHARTS_PER_SHEET: usize = usize::MAX;
+const MAX_COORDINATE: f32 = f32::MAX;
 /// 恶意深层 `<xdr:grpSp>` 递归上限，避免栈溢出。
 const MAX_GROUP_DEPTH: usize = 16;
 /// Excel 形状文本默认字号（point）。

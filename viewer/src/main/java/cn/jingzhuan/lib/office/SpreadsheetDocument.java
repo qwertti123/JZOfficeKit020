@@ -40,7 +40,7 @@ final class SpreadsheetDocument {
     }
 
     static final class Cell {
-        static final int MAX_PREVIEW_LENGTH = 4096;
+        static final int MAX_PREVIEW_LENGTH = Integer.MAX_VALUE;
         int row, column, style;
         String text = "";
         boolean numeric;

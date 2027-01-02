@@ -33,7 +33,7 @@ const REC_MERGEDCELLS: u16 = 0x00E5;
 const DEFAULT_ROW_HEIGHT: f32 = 15.0;
 const DEFAULT_COLUMN_WIDTH: f32 = 48.0;
 /// 单个工作表内允许记录的最大记录条数，防止伪造记录流无限循环
-const MAX_RECORDS: usize = 4_000_000;
+const MAX_RECORDS: usize = usize::MAX;
 
 /// 记录迭代器：按 BIFF8 的 [类型 u16][长度 u16][数据] 顺序前进
 pub(super) struct Records<'a> {

@@ -180,10 +180,10 @@ struct LegacyBudget {
 fn budget() -> LegacyBudget {
     let limits = limits::ParseLimits::default();
     LegacyBudget {
-        max_sheets: 1024, max_shared_strings: 1_000_000,
+        max_sheets: usize::MAX, max_shared_strings: usize::MAX,
         max_rows: limits.max_sheet_rows as usize, max_columns: limits.max_sheet_columns as usize,
-        max_cells: 1_000_000, max_merges: 100_000, max_slides: 10_000,
-        max_docx_blocks: 100_000, max_text_bytes: 16 * 1024 * 1024,
+        max_cells: usize::MAX, max_merges: usize::MAX, max_slides: usize::MAX,
+        max_docx_blocks: usize::MAX, max_text_bytes: usize::MAX,
         max_part_bytes: limits.max_input_bytes,
     }
 }

@@ -38,7 +38,7 @@ impl Workbook {
                 };
                 document.warn("Formula without a cached result is shown without evaluation");
                 // 先截断后计数：预算按模型实际保留量扣费，与 CSV 口径一致。
-                truncate_preview(&mut cell.text, document);
+                // Preserve complete cell text for search and display.
                 self.budget.text(&cell.text)?;
                 return Ok(cell);
             }
@@ -130,7 +130,7 @@ impl Workbook {
             }
             _ => return Err(Error::Invalid("Unsupported XLSX cell type")),
         }
-        truncate_preview(&mut cell.text, document);
+        // Preserve complete cell text for search and display.
         self.budget.text(&cell.text)?;
         Ok(cell)
     }

@@ -175,9 +175,6 @@ pub(super) fn parse(
     if let Some(merges) = root.child("mergeCells") {
         for node in merges.named("mergeCell") {
             workbook.budget.merges += 1;
-            if workbook.budget.merges > 1000 {
-                return Err(Error::Limit("XLSX exceeds 1000 merged ranges"));
-            }
             let range = coordinates::range(node.attr("ref"), limits)?;
             if sheet
                 .merges

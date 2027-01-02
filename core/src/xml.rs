@@ -61,7 +61,7 @@ pub(crate) fn parse(bytes: Vec<u8>) -> Result<Node> {
     };
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
-        nodes_limit: 60_000,
+        nodes_limit: u32::MAX,
     };
     let doc = roxmltree::Document::parse_with_options(&text, options)?;
     owned(doc.root_element(), 0)

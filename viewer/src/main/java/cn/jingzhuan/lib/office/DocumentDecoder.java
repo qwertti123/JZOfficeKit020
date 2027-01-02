@@ -7,11 +7,11 @@ import java.util.List;
 
 final class DocumentDecoder {
     /** 单个页眉/页脚部件的块数量上限，须与 core 的 MAX_SECTION_BLOCKS 保持一致 */
-    private static final int MAX_SECTION_BLOCKS = 500;
+    private static final int MAX_SECTION_BLOCKS = Integer.MAX_VALUE;
     /** DOCX 大纲目录最大条目数，须与 core 的 MAX_OUTLINE_ITEMS 保持一致 */
-    private static final int MAX_OUTLINE_ITEMS = 500;
+    private static final int MAX_OUTLINE_ITEMS = Integer.MAX_VALUE;
     /** 工作簿内所有工作表共享的浮动元素预算，须与 core 的 5000 元素上限一致 */
-    private static final int MAX_SHEET_ELEMENTS = 5000;
+    private static final int MAX_SHEET_ELEMENTS = Integer.MAX_VALUE;
     /** 基本类型数组解码的初始容量，避免大数组场景的装箱分配 */
     private static final int GROWTH_INITIAL = 64;
 
@@ -66,7 +66,7 @@ final class DocumentDecoder {
                     case "cellStyles":
                         c.beginArray();
                         while (c.hasNext()) {
-                            if (document.cellStyles.size() >= 2048) throw new IllegalArgumentException("Too many cell styles");
+                            if (document.cellStyles.size() >= Integer.MAX_VALUE) throw new IllegalArgumentException("Too many cell styles");
                             document.cellStyles.add(cellStyle(c));
                         }
                         c.endArray();
@@ -75,7 +75,7 @@ final class DocumentDecoder {
                     case "sheets":
                         c.beginArray();
                         while (c.hasNext()) {
-                            if (rawSheets.size() >= 32) throw new IllegalArgumentException("Too many sheets");
+                            if (rawSheets.size() >= Integer.MAX_VALUE) throw new IllegalArgumentException("Too many sheets");
                             rawSheets.add(rawSheet(c, sheetElementCount));
                         }
                         c.endArray();
@@ -138,13 +138,13 @@ final class DocumentDecoder {
             if (document.kind == OfficeDocument.Kind.XLSX && (rawSheets.isEmpty() || document.cellStyles.isEmpty())) {
                 throw new IllegalArgumentException("Spreadsheet requires at least one sheet and cell style");
             }
-            int cellCount = 0, mergeCount = 0;
+            long cellCount = 0, mergeCount = 0;
             int styleCount = document.cellStyles.size();
             for (int i = 0; i < rawSheets.size(); i++) {
                 SpreadsheetDocument.Sheet sheet = validateSheet(rawSheets.get(i), styleCount);
                 cellCount += sheet.cells.size();
                 mergeCount += sheet.merges.size();
-                if (cellCount > 50000 || mergeCount > 1000) throw new IllegalArgumentException("Spreadsheet model exceeds limits");
+                
                 for (SpreadsheetDocument.Cell cell : sheet.cells) {
                     if (cell.text.length() > SpreadsheetDocument.Cell.MAX_PREVIEW_LENGTH) {
                         document.warn("Long spreadsheet cell text is truncated in the preview");
@@ -347,14 +347,14 @@ final class DocumentDecoder {
         while (c.hasNext()) {
             switch (c.nextName()) {
                 case "name": sheet.name = c.nextString(); raw.hasName = true; break;
-                case "rowHeights": sheet.rowHeights = dimensions(c, 10000); raw.hasRows = true; break;
-                case "columnWidths": sheet.columnWidths = dimensions(c, 256); raw.hasCols = true; break;
+                case "rowHeights": sheet.rowHeights = dimensions(c, 1048576); raw.hasRows = true; break;
+                case "columnWidths": sheet.columnWidths = dimensions(c, 16384); raw.hasCols = true; break;
                 case "frozenRows": sheet.frozenRows = nonNegativeInt(c.nextDouble(), "frozenRows"); break;
                 case "frozenColumns": sheet.frozenColumns = nonNegativeInt(c.nextDouble(), "frozenColumns"); break;
                 case "cells":
                     c.beginArray();
                     while (c.hasNext()) {
-                        if (sheet.cells.size() >= 50000) throw new IllegalArgumentException("Too many cells");
+                        if (sheet.cells.size() >= Integer.MAX_VALUE) throw new IllegalArgumentException("Too many cells");
                         sheet.cells.add(rawCell(c));
                     }
                     c.endArray();
@@ -363,7 +363,7 @@ final class DocumentDecoder {
                 case "merges":
                     c.beginArray();
                     while (c.hasNext()) {
-                        if (sheet.merges.size() >= 1000) throw new IllegalArgumentException("Too many merged cells");
+                        if (sheet.merges.size() >= Integer.MAX_VALUE) throw new IllegalArgumentException("Too many merged cells");
                         sheet.merges.add(rawMerge(c));
                     }
                     c.endArray();
@@ -495,16 +495,16 @@ final class DocumentDecoder {
         c.beginObject();
         while (c.hasNext()) {
             switch (c.nextName()) {
-                case "columnOffsets": g.columnOffsets = floats(c, 257); break;
-                case "rowOffsets": g.rowOffsets = floats(c, 10001); break;
-                case "columnVisible": g.columnVisible = ints(c, 256); break;
-                case "rowVisible": g.rowVisible = ints(c, 10000); break;
-                case "rowStarts": g.rowStarts = ints(c, 10001); break;
-                case "mergedCells": g.mergedCells = booleans(c, 50000); break;
+                case "columnOffsets": g.columnOffsets = floats(c, 16385); break;
+                case "rowOffsets": g.rowOffsets = floats(c, 1048577); break;
+                case "columnVisible": g.columnVisible = ints(c, 16384); break;
+                case "rowVisible": g.rowVisible = ints(c, 1048576); break;
+                case "rowStarts": g.rowStarts = ints(c, 1048577); break;
+                case "mergedCells": g.mergedCells = booleans(c, Integer.MAX_VALUE); break;
                 case "mergeRects":
                     c.beginArray();
                     while (c.hasNext()) {
-                        if (g.mergeRects.size() >= 1000) throw new IllegalArgumentException("Too many merge rects");
+                        if (g.mergeRects.size() >= Integer.MAX_VALUE) throw new IllegalArgumentException("Too many merge rects");
                         SpreadsheetDocument.MergeRect r = new SpreadsheetDocument.MergeRect();
                         c.beginObject();
                         while (c.hasNext()) {
@@ -572,7 +572,7 @@ final class DocumentDecoder {
 
     /** 扩容后的新容量：倍增且不超过 limit，保证成长进度避免死循环 */
     private static int grown(int size, int limit) {
-        return Math.min(limit, Math.max(GROWTH_INITIAL, size * 2));
+        return (int) Math.min((long) limit, Math.max((long) GROWTH_INITIAL, (long) size * 2));
     }
 
     private static SpreadsheetDocument.Sheet validateSheet(RawSheet raw, int styleCount) {
@@ -818,7 +818,7 @@ final class DocumentDecoder {
                     } else {
                         c.beginArray();
                         while (c.hasNext()) {
-                            if (e.paths.size() >= 32) throw new IllegalArgumentException("Too many custom paths");
+                            if (e.paths.size() >= Integer.MAX_VALUE) throw new IllegalArgumentException("Too many custom paths");
                             e.paths.add(path(c));
                         }
                         c.endArray();
@@ -1013,7 +1013,7 @@ final class DocumentDecoder {
                 case "commands":
                     c.beginArray();
                     while (c.hasNext()) {
-                        if (path.commands.size() >= 10000) throw new IllegalArgumentException("Invalid custom path commands");
+                        if (path.commands.size() >= Integer.MAX_VALUE0) throw new IllegalArgumentException("Invalid custom path commands");
                         path.commands.add(command(c));
                     }
                     c.endArray();

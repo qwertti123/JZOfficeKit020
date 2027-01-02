@@ -15,9 +15,9 @@ const FAT_SECTOR: u32 = 0xFFFF_FFFD;
 const DIFAT_SECTOR: u32 = 0xFFFF_FFFC;
 const HEADER_BYTES: usize = 512;
 /// 单个容器最多允许的扇区数，避免伪造的巨大 FAT 表占满内存
-const MAX_SECTORS: usize = 4 * 1024 * 1024;
+const MAX_SECTORS: usize = usize::MAX;
 /// 目录项数量上限
-const MAX_ENTRIES: usize = 65_536;
+const MAX_ENTRIES: usize = usize::MAX;
 
 /// 是否为 OLE2 复合文件
 #[must_use]

@@ -224,6 +224,8 @@ public final class OfficePreviewView extends View {
     private String lastSearchQuery = "";
     private RectF targetHighlightRect;
     private Future<?> searchPending;
+    // Main-thread request id: cancelled searches may already have posted a result.
+    private int searchGeneration;
     private final List<SearchListener> searchListeners = new ArrayList<>();
     private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint highlightStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1764,6 +1766,7 @@ public final class OfficePreviewView extends View {
             searchPending.cancel(true);
             searchPending = null;
         }
+        final int searchToken = ++searchGeneration;
         final String trimmed = query != null ? query.trim() : "";
         lastSearchQuery = trimmed;
         if (trimmed.isEmpty() || currentFilePath == null || document == null) {
@@ -1790,7 +1793,7 @@ public final class OfficePreviewView extends View {
                     matches.add(new SearchMatch(m));
                 }
                 main.post(() -> {
-                    if (token != generation) return;
+                    if (token != generation || searchToken != searchGeneration) return;
                     isSearching = false;
                     searchMatches.clear();
                     searchMatches.addAll(matches);
@@ -1801,7 +1804,7 @@ public final class OfficePreviewView extends View {
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    if (token != generation) return;
+                    if (token != generation || searchToken != searchGeneration) return;
                     isSearching = false;
                     searchMatches.clear();
                     currentMatchIndex = -1;
@@ -1833,6 +1836,7 @@ public final class OfficePreviewView extends View {
 
     public void clearSearch() {
         requireMainThread();
+        ++searchGeneration;
         if (searchPending != null) {
             searchPending.cancel(true);
             searchPending = null;

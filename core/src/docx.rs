@@ -17,16 +17,16 @@ use numbering::Numbering;
 use std::collections::HashMap;
 use styles::Styles;
 
-const MAX_BLOCKS: usize = 5000;
+const MAX_BLOCKS: usize = usize::MAX;
 /// 单个页眉/页脚部件的块数量上限，必须与 Android DocumentDecoder 的校验保持一致，
 /// 否则 core 解析成功但平台层解码会直接抛异常。
-const MAX_SECTION_BLOCKS: usize = 500;
-const MAX_CELLS: usize = 5000;
+const MAX_SECTION_BLOCKS: usize = usize::MAX;
+const MAX_CELLS: usize = usize::MAX;
 // 表格行列上限已收敛到 ParseLimits（默认 500 行 / 32 列），见 core::limits。
 pub(crate) const MAX_COORDINATE: f32 = 1200.0;
 /// Word 默认页边距（点），用于未声明 sectPr/pgMar 的文档
 const DEFAULT_MARGIN: f32 = 72.0;
-pub(super) const MAX_TEXT: usize = 8 * 1024 * 1024;
+pub(super) const MAX_TEXT: usize = usize::MAX;
 
 /// 当前解析目标的块数量上限及其超限提示
 #[derive(Clone, Copy)]
@@ -469,7 +469,7 @@ fn is_simple_vml_image(pict: &Node) -> bool {
         && !has_unhandled_vml(pict)
 }
 
-const MAX_OUTLINE_ITEMS: usize = 500;
+const MAX_OUTLINE_ITEMS: usize = usize::MAX;
 const MAX_OUTLINE_TITLE_UTF16: usize = 256;
 
 fn push_outline_item(

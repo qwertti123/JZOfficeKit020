@@ -19,8 +19,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 final class OfficePackage implements Closeable {
-    static final long MAX_INPUT = 128L * 1024 * 1024;
-    static final long MAX_EXPANDED = 256L * 1024 * 1024;
+    static final long MAX_INPUT = Long.MAX_VALUE;
+    static final long MAX_EXPANDED = Long.MAX_VALUE;
     static final int MAX_IMAGE_DIMENSION = 4096;
     static final class Image {
         final Bitmap bitmap;
@@ -123,7 +123,7 @@ final class OfficePackage implements Closeable {
         if (zip == null) zip = new ZipFile(file);
         ZipEntry entry = zip.getEntry(part);
         if (entry == null) throw new IOException("Missing document part: " + part);
-        long limit = part.endsWith(".xml") || part.endsWith(".rels") ? 4L * 1024 * 1024 : 16L * 1024 * 1024;
+        long limit = part.endsWith(".xml") || part.endsWith(".rels") ? MAX_EXPANDED : MAX_EXPANDED;
         if (entry.getSize() > limit) throw new IOException("Document part or read budget exceeded");
         Long recorded = readSizes.get(part);
         long charged = recorded == null ? 0 : recorded;

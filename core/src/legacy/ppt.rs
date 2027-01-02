@@ -27,7 +27,7 @@ const DEFAULT_WIDTH: f32 = 720.0;
 const DEFAULT_HEIGHT: f32 = 540.0;
 /// 记录树的最大嵌套深度与最大记录条数
 const MAX_DEPTH: usize = 8;
-const MAX_RECORDS: usize = 2_000_000;
+const MAX_RECORDS: usize = usize::MAX;
 
 /// 一条文本：`kind` 为 TextHeaderAtom 声明的文本类型（0/6 为标题，1/2 为正文）
 struct TextBlock {

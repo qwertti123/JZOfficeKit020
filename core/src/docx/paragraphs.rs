@@ -40,7 +40,7 @@ impl Parser<'_> {
             width: self.flow_width(),
             in_cell,
             limit: if in_cell {
-                100
+                usize::MAX
             } else {
                 self.block_limit
                     .count

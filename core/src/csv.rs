@@ -19,7 +19,7 @@ use std::io::Read;
 use std::path::Path;
 
 /// 完整解析时最多读取的原始文件字节数（16 MiB）
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = u64::MAX;
 /// 首屏封面模式最多读取的原始文件字节数（128 KiB）
 const FIRST_VIEWPORT_READ_BYTES: u64 = 128 * 1024;
 /// 首屏封面模式最多解析的行数（足够填满封面缩略图，避免扫描巨型文件）
@@ -27,11 +27,11 @@ const FIRST_VIEWPORT_MAX_ROWS: usize = 64;
 /// 元数据速读时用于二进制探测的字节上限（4 KiB）
 const METADATA_PROBE_BYTES: u64 = 4 * 1024;
 
-const MAX_ROWS: usize = 10_000;
-const MAX_COLUMNS: usize = 256;
-const MAX_CELLS: usize = 50_000;
-const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
-const MAX_CELL_UTF16_LEN: usize = 4_096;
+const MAX_ROWS: usize = 1_048_576;
+const MAX_COLUMNS: usize = 16_384;
+const MAX_CELLS: usize = usize::MAX;
+const MAX_TEXT_BYTES: usize = usize::MAX;
+const MAX_CELL_UTF16_LEN: usize = usize::MAX;
 
 const DEFAULT_ROW_HEIGHT: f32 = 20.0;
 const LINE_HEIGHT: f32 = 15.0;

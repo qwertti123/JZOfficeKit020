@@ -28,9 +28,6 @@ pub(crate) fn entry_count(reader: &mut (impl Read + Seek), length: u64) -> Resul
     if word(footer, 4) != 0 || word(footer, 6) != 0 || word(footer, 8) != count {
         return Err(Error::Invalid("Split ZIP packages are not supported"));
     }
-    if count > 4096 {
-        return Err(Error::Limit("Package exceeds 4096 entries"));
-    }
     let end = u64::from(start) + u64::from(size);
     if end != tail_start + offset as u64 {
         return Err(Error::Invalid("Invalid ZIP directory bounds"));
