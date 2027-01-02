@@ -1013,7 +1013,7 @@ final class DocumentDecoder {
                 case "commands":
                     c.beginArray();
                     while (c.hasNext()) {
-                        if (path.commands.size() >= Integer.MAX_VALUE0) throw new IllegalArgumentException("Invalid custom path commands");
+                        if (path.commands.size() >= Integer.MAX_VALUE) throw new IllegalArgumentException("Invalid custom path commands");
                         path.commands.add(command(c));
                     }
                     c.endArray();
